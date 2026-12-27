@@ -1,13 +1,28 @@
 # RTCheck
 
-RTCheck 是一个面向 Shell 管道的静态数据契约检查工具，计划基于论文《RT: Regular Types for the Streaming Shell》的研究原型进行工程化改造。它旨在不执行脚本，检查通过 `|` 连接的命令之间的数据格式和内容约束是否兼容，并给出问题位置、原因及可能的反例。
+RTCheck is a planned static analyzer for data contracts across shell pipelines. It is being designed around the research prototype described in *RT: Regular Types for the Streaming Shell*.
 
-## 计划提供的入口
+The goal is to check whether commands connected by `|` exchange data in compatible formats, without running the script. When the analysis has enough evidence, RTCheck aims to report the source location, explain the mismatch, and provide a counterexample.
 
-- **命令行**：检查单个 Shell 脚本，也支持多文件和目录扫描。
-- **Pre-commit**：在 Git 提交前检查本次提交涉及的 Shell 脚本。
-- **GitHub Actions**：在 Push 和 Pull Request 工作流中运行检查。
+## Planned entry points
 
-## 项目状态
+- **CLI** to check individual shell scripts, multiple files, or directories.
 
-项目仍处于设计和原型工程化阶段。上述命令和 Action 都是计划接口，目前尚未发布为可用版本。
+- **Pre-commit** to check staged shell scripts before a Git commit.
+
+- **GitHub Actions** to run checks on pushes and pull requests.
+
+The planned interfaces are:
+
+```sh
+rtcheck deploy.sh
+rtcheck init --pre-commit
+```
+
+```yaml
+- uses: plusonece/rtcheck@v1
+```
+
+## Project status
+
+RTCheck is in the design and prototype-engineering stage. These commands and the GitHub Action are planned interfaces. An installable release is not available yet.
