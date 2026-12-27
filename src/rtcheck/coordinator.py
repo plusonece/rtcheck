@@ -15,7 +15,7 @@ import uuid
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Sequence, Callable
+from typing import Any, Sequence
 
 from rtcheck import __version__
 from rtcheck.build_info import calculate_engine_build_id, read_runtime_manifest
@@ -77,6 +77,7 @@ class ScanExecution:
     worker_stderr_truncated: bool = False
     worker_restarts: int = 0
     exit_code_override: int | None = None
+    worker_startup_ms: float = 0.0
 
 
 def run_scan_plan(
@@ -93,6 +94,7 @@ def run_scan_plan(
     worker: WorkerClient | None = None
     first_worker_pid: int | None = None
     worker_restarts = 0
+    worker_startup_ms = 0.0
     exit_code_override: int | None = None
     deadline = time.monotonic() + scan_timeout_seconds
     index = 0
@@ -185,6 +187,7 @@ def run_scan_plan(
                     first_worker_pid = worker.pid
                 else:
                     worker_restarts += 1
+                worker_startup_ms += worker.startup_ms
 
             path = plan.paths[index]
             remaining = deadline - time.monotonic()
@@ -254,6 +257,7 @@ def run_scan_plan(
         worker_stderr_truncated=worker_stderr_truncated,
         worker_restarts=worker_restarts,
         exit_code_override=exit_code_override,
+        worker_startup_ms=worker_startup_ms,
     )
 
 
@@ -271,6 +275,8 @@ class WorkerClient:
             prefix="rtcheck-worker-",
             dir=scratch_parent,
         )
+        self.startup_ms = 0.0
+        startup_started = time.perf_counter()
         self._process: subprocess.Popen[bytes] | None = None
         self._stderr_thread: threading.Thread | None = None
         self._stderr_lines: deque[str] = deque(
@@ -307,6 +313,7 @@ class WorkerClient:
             self._stderr_thread.start()
             self.ready = self._read_message(timeout_seconds=startup_timeout_seconds)
             self._validate_ready(self.ready)
+            self.startup_ms = (time.perf_counter() - startup_started) * 1000
         except Exception:
             self.abort()
             raise

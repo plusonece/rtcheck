@@ -30,5 +30,9 @@ jobs:
         env:
           RTCHECK_TEST_BUNDLE: dist/rtcheck-linux-x86_64-py312.tar.gz
         run: uv run --locked --extra dev python -m pytest
+      - name: Benchmark scan smoke
+        run: >-
+          uv run --locked --extra dev python tests/benchmarks/benchmark_scan.py
+          --counts 1 10 --typical-count 2 --repetitions 1
       - name: Build distributions
         run: uv build
