@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
-import subprocess
 
 
 def rtcheck_executable() -> Path:
@@ -128,3 +128,24 @@ def test_cli_enforces_partial_and_minimum_checked_pipeline_options(
     assert json.loads(incomplete.stdout)["files"][0]["status"] == "partial"
     assert no_pipeline.returncode == 2
     assert json.loads(no_pipeline.stdout)["run_errors"][0]["code"] == "no_checked_pipeline"
+
+
+def test_cli_returns_two_when_the_report_output_pipe_is_closed(
+    tmp_path: Path,
+) -> None:
+    script = tmp_path / "deploy.sh"
+    script.write_text("echo abc | cat\n", encoding="utf-8")
+    process = subprocess.Popen(
+        [str(rtcheck_executable()), "--format", "json", "deploy.sh"],
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert process.stdout is not None and process.stderr is not None
+    process.stdout.close()
+    stderr = process.stderr.read()
+    return_code = process.wait(timeout=10)
+
+    assert return_code == 2
+    assert "output_error" in stderr

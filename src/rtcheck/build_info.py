@@ -8,6 +8,13 @@ from importlib import metadata
 from importlib.resources import files
 from typing import Any
 
+from rtcheck.limits import (
+    MAX_PROTOCOL_LINE_BYTES,
+    MAX_SOURCE_BYTES,
+    MAX_STDERR_CAPTURE_BYTES,
+    MAX_STDERR_LINE_BYTES,
+)
+
 
 def read_runtime_manifest() -> dict[str, Any]:
     """Load and validate the small, packaged runtime manifest."""
@@ -24,15 +31,21 @@ def read_runtime_manifest() -> dict[str, Any]:
     runtime = manifest.get("runtime")
     resources = manifest.get("resources")
     packaging = manifest.get("packaging")
+    limits = manifest.get("limits")
     if not all(
         isinstance(section, dict)
-        for section in (rt, profile, runtime, resources, packaging)
+        for section in (rt, profile, runtime, resources, packaging, limits)
     ):
         raise ValueError("RTCheck runtime manifest is missing a required section")
     if not all(rt.get(key) for key in ("version", "source", "revision")):
         raise ValueError("RTCheck runtime manifest is missing RT identity")
     if not profile.get("id") or not runtime.get("java_minimum"):
         raise ValueError("RTCheck runtime manifest is missing runtime requirements")
+    heap_limit = runtime.get("java_heap_max_mb")
+    if type(heap_limit) is not int or heap_limit <= 0:
+        raise ValueError("RTCheck runtime manifest has an invalid JVM heap limit")
+    if type(runtime.get("java_exit_on_out_of_memory")) is not bool:
+        raise ValueError("RTCheck runtime manifest has an invalid JVM OOM policy")
     jar_hash = resources.get("rt_automaton_jar_sha256")
     if (
         not isinstance(jar_hash, str)
@@ -58,6 +71,22 @@ def read_runtime_manifest() -> dict[str, Any]:
             or any(character not in "0123456789abcdef" for character in value)
         ):
             raise ValueError(f"RTCheck runtime manifest has an invalid {key}")
+    for key in (
+        "source_bytes",
+        "protocol_line_bytes",
+        "stderr_line_bytes",
+        "stderr_capture_bytes",
+    ):
+        value = limits.get(key)
+        if type(value) is not int or value <= 0:
+            raise ValueError(f"RTCheck runtime manifest has an invalid {key} limit")
+    if limits != {
+        "source_bytes": MAX_SOURCE_BYTES,
+        "protocol_line_bytes": MAX_PROTOCOL_LINE_BYTES,
+        "stderr_line_bytes": MAX_STDERR_LINE_BYTES,
+        "stderr_capture_bytes": MAX_STDERR_CAPTURE_BYTES,
+    }:
+        raise ValueError("runtime manifest and worker resource limits do not match")
 
     return manifest
 
@@ -74,6 +103,10 @@ def calculate_engine_build_id(manifest: dict[str, Any] | None = None) -> str:
         "shasta_revision": manifest["rt"]["shasta"]["revision"],
         "model_profile": manifest["model_profile"]["id"],
         "java_minimum": manifest["runtime"]["java_minimum"],
+        "java_heap_max_mb": manifest["runtime"]["java_heap_max_mb"],
+        "java_exit_on_out_of_memory": manifest["runtime"][
+            "java_exit_on_out_of_memory"
+        ],
         "automaton_jar_sha256": manifest["resources"][
             "rt_automaton_jar_sha256"
         ],
@@ -87,6 +120,7 @@ def calculate_engine_build_id(manifest: dict[str, Any] | None = None) -> str:
         "shasta_source_archive_sha256": manifest["packaging"][
             "shasta_source_archive_sha256"
         ],
+        "limits": manifest["limits"],
     }
     canonical_identity = json.dumps(
         identity,

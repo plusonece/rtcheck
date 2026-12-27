@@ -31,3 +31,5 @@ python3.12 -m venv .venv
 ```
 
 The installer checks Python, Java and the bundle's internal checksums. It installs only from the included wheelhouse and works without a package-index connection. The candidate is for Linux x86-64, Python 3.12, and Java 17 or newer.
+
+The V1 worker reads at most 2 MiB of source per file, accepts JSON Lines messages up to 8 MiB, retains up to 64 KiB of stderr, and limits the JVM heap to 512 MiB. It exits on JVM out-of-memory errors so the parent can report a resource failure and recover the remaining batch.

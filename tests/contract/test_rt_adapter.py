@@ -8,6 +8,7 @@ import textwrap
 from pathlib import Path
 
 from rtcheck.runtime_env import create_engine_environment
+from rtcheck.limits import MAX_SOURCE_BYTES
 
 
 def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
@@ -56,6 +57,9 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
     invalid_encoding = tmp_path / "invalid-encoding.sh"
     invalid_encoding.write_bytes(b"echo \xff | cat\n")
     paths.append(invalid_encoding)
+    oversized_source = tmp_path / "oversized.sh"
+    oversized_source.write_bytes(b"#" * (MAX_SOURCE_BYTES + 1))
+    paths.append(oversized_source)
 
     source = textwrap.dedent(
         """
@@ -66,11 +70,12 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
 
         from rtcheck.result import ScanPlan
         from rtcheck.rt_adapter import RTAdapter
+        adapter = RTAdapter()
         from rt.regular_types.stream_type import StreamType
 
         root = Path(sys.argv[1])
         paths = tuple(root / name for name in json.loads(sys.argv[2]))
-        report = RTAdapter().analyze_plan(ScanPlan(root, paths))
+        report = adapter.analyze_plan(ScanPlan(root, paths))
         results = []
         for result in report.files:
             results.append({
@@ -153,5 +158,6 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
     assert results["no-pipeline.sh"]["status"] == "no_pipeline"
     assert results["invalid-syntax.sh"]["failure"]["code"] == "parse_error"
     assert results["invalid-encoding.sh"]["failure"]["code"] == "decode_error"
+    assert results["oversized.sh"]["failure"]["code"] == "resource_limit"
     assert not non_execution_marker.exists()
     assert report["raw_witness"] == "a\tb"

@@ -19,6 +19,11 @@ from typing import Any, Sequence, Callable
 
 from rtcheck import __version__
 from rtcheck.build_info import calculate_engine_build_id, read_runtime_manifest
+from rtcheck.limits import (
+    MAX_PROTOCOL_LINE_BYTES,
+    MAX_STDERR_CAPTURE_BYTES,
+    MAX_STDERR_LINE_BYTES,
+)
 from rtcheck.protocol import PROTOCOL_VERSION
 from rtcheck.result import (
     CoverageEvent,
@@ -36,16 +41,23 @@ from rtcheck.runtime_env import create_engine_environment, locate_java_home
 class WorkerProtocolError(RuntimeError):
     """Raised when the worker cannot honor the versioned IPC contract."""
 
+    def __init__(self, message: str, code: str = "protocol_error") -> None:
+        super().__init__(message)
+        self.code = code
+
 
 class WorkerTimeoutError(WorkerProtocolError):
     """Raised when a worker misses a startup or request deadline."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, code="timeout")
 
 
 class WorkerRequestError(WorkerProtocolError):
     """Raised when a healthy worker rejects one scan request."""
 
     def __init__(self, code: str, message: str) -> None:
-        super().__init__(f"worker {code}: {message}")
+        super().__init__(f"worker {code}: {message}", code=code)
         self.code = code
 
 
@@ -62,6 +74,7 @@ class ScanExecution:
     report: ScanReport
     worker_pid: int | None
     worker_stderr: tuple[str, ...] = ()
+    worker_stderr_truncated: bool = False
     worker_restarts: int = 0
     exit_code_override: int | None = None
 
@@ -76,6 +89,7 @@ def run_scan_plan(
     results: list[ScanResult] = []
     run_errors = list(plan.run_errors)
     worker_stderr: list[str] = []
+    worker_stderr_truncated = False
     worker: WorkerClient | None = None
     first_worker_pid: int | None = None
     worker_restarts = 0
@@ -86,7 +100,7 @@ def run_scan_plan(
     java_home: Path | None = None
 
     def stop_worker(abort: bool) -> None:
-        nonlocal worker
+        nonlocal worker, worker_stderr_truncated
         if worker is None:
             return
         if abort:
@@ -94,6 +108,7 @@ def run_scan_plan(
         else:
             worker.close()
         worker_stderr.extend(worker.stderr_lines)
+        worker_stderr_truncated = worker_stderr_truncated or worker.stderr_truncated
         worker = None
 
     def mark_scan_timeout(start_index: int) -> None:
@@ -204,9 +219,9 @@ def run_scan_plan(
             except WorkerProtocolError as error:
                 stop_worker(abort=True)
                 message = str(error)
-                run_errors.append(RunError(code="worker_crash", message=message))
+                run_errors.append(RunError(code=error.code, message=message))
                 results.append(
-                    _failed_result(path, plan.workspace, "worker_crash", message)
+                    _failed_result(path, plan.workspace, error.code, message)
                 )
                 index += 1
     except ScanInterrupted as interrupted:
@@ -236,6 +251,7 @@ def run_scan_plan(
         ),
         worker_pid=first_worker_pid,
         worker_stderr=tuple(worker_stderr),
+        worker_stderr_truncated=worker_stderr_truncated,
         worker_restarts=worker_restarts,
         exit_code_override=exit_code_override,
     )
@@ -257,7 +273,11 @@ class WorkerClient:
         )
         self._process: subprocess.Popen[bytes] | None = None
         self._stderr_thread: threading.Thread | None = None
-        self._stderr_lines: deque[str] = deque(maxlen=100)
+        self._stderr_lines: deque[str] = deque(
+            maxlen=max(1, MAX_STDERR_CAPTURE_BYTES // MAX_STDERR_LINE_BYTES)
+        )
+        self._stderr_bytes = 0
+        self._stderr_truncated = False
         self._stdout_buffer = bytearray()
         self._selector: selectors.BaseSelector | None = None
         self._closed = False
@@ -307,6 +327,10 @@ class WorkerClient:
     def stderr_lines(self) -> tuple[str, ...]:
         return tuple(self._stderr_lines)
 
+    @property
+    def stderr_truncated(self) -> bool:
+        return self._stderr_truncated
+
     def scan(
         self,
         path: Path,
@@ -331,17 +355,24 @@ class WorkerClient:
             self.abort()
             raise
         if response.get("request_id") != request_id:
-            raise WorkerProtocolError("worker returned a mismatched request_id")
+            raise WorkerProtocolError(
+                "worker returned a mismatched request_id", code="protocol_error"
+            )
         if response.get("type") == "error":
             raise WorkerRequestError(
                 str(response.get("code", "error")),
                 str(response.get("message", "unknown worker error")),
             )
         if response.get("type") != "result":
-            raise WorkerProtocolError("worker returned an unexpected message type")
+            raise WorkerProtocolError(
+                "worker returned an unexpected message type",
+                code="protocol_error",
+            )
         result = response.get("result")
         if not isinstance(result, dict):
-            raise WorkerProtocolError("worker result must be an object")
+            raise WorkerProtocolError(
+                "worker result must be an object", code="protocol_error"
+            )
         return _deserialize_result(result)
 
     def close(self) -> None:
@@ -410,6 +441,11 @@ class WorkerClient:
                 json.dumps(message, ensure_ascii=False, separators=(",", ":"))
                 + "\n"
             ).encode("utf-8")
+            if len(data) - 1 > MAX_PROTOCOL_LINE_BYTES:
+                raise WorkerProtocolError(
+                    "worker request exceeds the protocol line limit",
+                    code="resource_limit",
+                )
             remaining = memoryview(data)
             while remaining:
                 written = process.stdin.write(remaining)
@@ -434,17 +470,35 @@ class WorkerClient:
         while True:
             newline_index = self._stdout_buffer.find(b"\n")
             if newline_index >= 0:
+                if newline_index > MAX_PROTOCOL_LINE_BYTES:
+                    raise WorkerProtocolError(
+                        "worker response exceeds the protocol line limit",
+                        code="resource_limit",
+                    )
                 raw_line = bytes(self._stdout_buffer[:newline_index])
                 del self._stdout_buffer[: newline_index + 1]
                 try:
                     message = json.loads(raw_line.decode("utf-8"))
                 except (json.JSONDecodeError, UnicodeDecodeError) as error:
-                    raise WorkerProtocolError("worker emitted invalid JSON") from error
+                    raise WorkerProtocolError(
+                        "worker emitted invalid JSON", code="protocol_error"
+                    ) from error
                 if not isinstance(message, dict):
-                    raise WorkerProtocolError("worker message must be a JSON object")
+                    raise WorkerProtocolError(
+                        "worker message must be a JSON object",
+                        code="protocol_error",
+                    )
                 if message.get("protocol_version") != PROTOCOL_VERSION:
-                    raise WorkerProtocolError("worker protocol version mismatch")
+                    raise WorkerProtocolError(
+                        "worker protocol version mismatch", code="protocol_error"
+                    )
                 return message
+
+            if len(self._stdout_buffer) > MAX_PROTOCOL_LINE_BYTES:
+                raise WorkerProtocolError(
+                    "worker response exceeds the protocol line limit",
+                    code="resource_limit",
+                )
 
             remaining = None if deadline is None else deadline - time.monotonic()
             if remaining is not None and remaining <= 0:
@@ -454,9 +508,21 @@ class WorkerClient:
                 raise WorkerTimeoutError("worker response deadline expired")
             chunk = os.read(process.stdout.fileno(), 65536)
             if not chunk:
-                raise WorkerProtocolError(
-                    self._failure_message("worker closed its output")
+                if self._stdout_buffer:
+                    raise WorkerProtocolError(
+                        "worker closed its output in the middle of a message",
+                        code="protocol_error",
+                    )
+                if self._stderr_thread is not None:
+                    self._stderr_thread.join(timeout=0.5)
+                message = self._failure_message("worker closed its output")
+                lowered = message.lower()
+                failure_code = (
+                    "resource_limit"
+                    if "outofmemoryerror" in lowered or "java heap space" in lowered
+                    else "worker_crash"
                 )
+                raise WorkerProtocolError(message, code=failure_code)
             self._stdout_buffer.extend(chunk)
 
     def _validate_ready(self, message: dict[str, Any]) -> None:
@@ -492,10 +558,40 @@ class WorkerClient:
         process = self._process
         if process is None or process.stderr is None:
             return
-        for line in iter(process.stderr.readline, b""):
-            self._stderr_lines.append(
-                line.decode("utf-8", errors="replace").rstrip("\r\n")[:4096]
-            )
+        pending = bytearray()
+        line_truncated = False
+        while True:
+            chunk = process.stderr.read(4096)
+            if not chunk:
+                break
+            start = 0
+            while start < len(chunk):
+                newline_index = chunk.find(b"\n", start)
+                end = len(chunk) if newline_index < 0 else newline_index
+                part = chunk[start:end]
+                remaining_line = max(0, MAX_STDERR_LINE_BYTES - len(pending))
+                pending.extend(part[:remaining_line])
+                if len(part) > remaining_line:
+                    line_truncated = True
+                if newline_index < 0:
+                    break
+                self._record_stderr_line(bytes(pending), line_truncated)
+                pending.clear()
+                line_truncated = False
+                start = newline_index + 1
+        if pending or line_truncated:
+            self._record_stderr_line(bytes(pending), line_truncated)
+
+    def _record_stderr_line(self, line: bytes, truncated: bool) -> None:
+        available = MAX_STDERR_CAPTURE_BYTES - self._stderr_bytes
+        if available <= 0:
+            self._stderr_truncated = True
+            return
+        stored = line[:available]
+        self._stderr_lines.append(stored.decode("utf-8", errors="replace"))
+        self._stderr_bytes += len(stored)
+        if truncated or len(stored) < len(line):
+            self._stderr_truncated = True
 
     def _failure_message(self, fallback: str) -> str:
         if self._stderr_lines:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -107,11 +108,13 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the command-line interface and return its process status."""
     parser = build_parser()
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except BrokenPipeError:
+        return 2
 
     if args.version:
-        print(format_runtime_version(__version__))
-        return 0
+        return 0 if _write_output(format_runtime_version(__version__) + "\n") else 2
 
     if not args.paths:
         parser.print_usage(sys.stderr)
@@ -122,7 +125,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         request = create_request(args, Path.cwd())
     except ConfigError as error:
         if args.format == "json":
-            print(render_config_error_json(str(error)), end="")
+            _write_output(render_config_error_json(str(error)))
         else:
             print(f"rtcheck: config_error: {error}", file=sys.stderr)
         return 2
@@ -140,20 +143,40 @@ def main(argv: Sequence[str] | None = None) -> int:
         exit_code = execution.exit_code_override
     for line in execution.worker_stderr:
         print(line, file=sys.stderr)
+    if execution.worker_stderr_truncated:
+        print("rtcheck: worker stderr capture was truncated", file=sys.stderr)
     if request.output_format == "json":
-        print(
+        written = _write_output(
             render_json(
                 report,
                 request.config,
                 request.workspace,
                 request.config_source,
                 exit_code,
-            ),
-            end="",
+            )
         )
     else:
-        print(render_text(report, request.config, exit_code), end="")
+        written = _write_output(render_text(report, request.config, exit_code))
+    if not written:
+        return 2
     return exit_code
+
+
+def _write_output(contents: str) -> bool:
+    try:
+        sys.stdout.write(contents)
+        sys.stdout.flush()
+    except OSError as error:
+        try:
+            sys.stdout = open(os.devnull, "w", encoding="utf-8")
+        except OSError:
+            pass
+        try:
+            print(f"rtcheck: output_error: {error}", file=sys.stderr)
+        except OSError:
+            pass
+        return False
+    return True
 
 
 def positive_integer(value: str) -> int:

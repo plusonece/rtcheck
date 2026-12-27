@@ -18,6 +18,8 @@
     "python_maximum_exclusive": "3.13",
     "java_minimum": 17,
     "java_validated": "17.0.21",
+    "java_heap_max_mb": 512,
+    "java_exit_on_out_of_memory": true,
     "platform_validated": "linux-x86_64"
   },
   "model_profile": {
@@ -33,5 +35,11 @@
     "rt_wheel_metadata_patch_sha256": "8fc18a065ac1cebda9deecef26246f9abae4cb8475ebe07c4a48bcd908d166a5",
     "rt_source_archive_sha256": "6870a79615835ff5fdfedd46cb94a273bd9c643cee947bfb11671ef5765101ac",
     "shasta_source_archive_sha256": "3f4f5fe57227a3d59d1e5f8338a32591506db0a3763012dc871ad11c2fd8ecba"
+  },
+  "limits": {
+    "source_bytes": 2097152,
+    "protocol_line_bytes": 8388608,
+    "stderr_line_bytes": 4096,
+    "stderr_capture_bytes": 65536
   }
 }

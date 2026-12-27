@@ -1,0 +1,6 @@
+"""Fixed resource budgets for the Linux V1 scan worker."""
+
+MAX_SOURCE_BYTES = 2 * 1024 * 1024
+MAX_PROTOCOL_LINE_BYTES = 8 * 1024 * 1024
+MAX_STDERR_LINE_BYTES = 4 * 1024
+MAX_STDERR_CAPTURE_BYTES = 64 * 1024

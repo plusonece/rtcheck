@@ -6,10 +6,42 @@ from collections.abc import Callable
 from pathlib import Path
 
 
+def _install_jvm_heap_limit() -> None:
+    import jpype
+
+    current_start_jvm = jpype.startJVM
+    if getattr(current_start_jvm, "_rtcheck_heap_limited", False):
+        return
+    if jpype.isJVMStarted():
+        raise RuntimeError("JVM started before RTCheck installed its heap limit")
+
+    from rtcheck.build_info import read_runtime_manifest
+
+    runtime = read_runtime_manifest()["runtime"]
+    heap_limit_mb = runtime["java_heap_max_mb"]
+    exit_on_oom = runtime["java_exit_on_out_of_memory"]
+    original_start_jvm = current_start_jvm
+
+    def start_jvm_with_heap_limit(*args, **kwargs):
+        arguments = [
+            argument
+            for argument in args
+            if not (isinstance(argument, str) and argument.startswith("-Xmx"))
+        ]
+        arguments.insert(0, f"-Xmx{heap_limit_mb}m")
+        if exit_on_oom and "-XX:+ExitOnOutOfMemoryError" not in arguments:
+            arguments.insert(0, "-XX:+ExitOnOutOfMemoryError")
+        return original_start_jvm(*arguments, **kwargs)
+
+    setattr(start_jvm_with_heap_limit, "_rtcheck_heap_limited", True)
+    jpype.startJVM = start_jvm_with_heap_limit
+
+
 def install_default_guards(
     on_blocked_concretization: Callable[[str, Path], None],
 ) -> None:
     """Disable user model overrides and unbounded parser file reads."""
+    _install_jvm_heap_limit()
     from rt.regular_types.database import registry
     from rt.shell import parser
 

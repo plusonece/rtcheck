@@ -51,12 +51,13 @@ def test_rt_ignores_personal_models_aliases_and_unbounded_file_annotations(
         import sys
         from pathlib import Path
 
-        from rt.regular_types.database import registry
-        from rt.shell import parser
         from rtcheck.rt_isolation import install_default_guards
 
         blocked = []
         install_default_guards(lambda path, script: blocked.append(path))
+        from rt.regular_types.database import registry
+        from rt.shell import parser
+
         pipelines = list(parser.parse_pipelines(Path(sys.argv[1])))
         annotation = pipelines[0].env["INPUT"][0]
         print(json.dumps({

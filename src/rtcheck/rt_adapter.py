@@ -16,6 +16,7 @@ from rtcheck.result import (
     ScanResult,
 )
 from rtcheck.rt_isolation import install_default_guards
+from rtcheck.limits import MAX_SOURCE_BYTES
 
 
 class RTAdapter:
@@ -44,9 +45,22 @@ class RTAdapter:
             source_path = path.resolve(strict=True)
             if not source_path.is_file():
                 raise OSError("input is not a regular file")
-            source_bytes = source_path.read_bytes()
+            if source_path.stat().st_size > MAX_SOURCE_BYTES:
+                return self._failed(
+                    display_path,
+                    "resource_limit",
+                    f"source exceeds the {MAX_SOURCE_BYTES}-byte limit",
+                )
+            with source_path.open("rb") as source_file:
+                source_bytes = source_file.read(MAX_SOURCE_BYTES + 1)
         except (OSError, RuntimeError) as error:
             return self._failed(display_path, "read_error", str(error))
+        if len(source_bytes) > MAX_SOURCE_BYTES:
+            return self._failed(
+                display_path,
+                "resource_limit",
+                f"source exceeds the {MAX_SOURCE_BYTES}-byte limit",
+            )
 
         try:
             source_text = source_bytes.decode("utf-8")
