@@ -7,7 +7,8 @@ name = "rtcheck"
 version = "0.1.0"
 description = "Static data-contract checks for shell pipelines"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.13"
+dependencies = ["rt==0.1.0"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
@@ -32,3 +33,9 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+
+[tool.setuptools.package-data]
+rtcheck = ["runtime-manifest.json"]
+
+[tool.uv.sources]
+rt = { url = "https://github.com/atlas-brown/rt/archive/76d4e58bf7ab1a5cafa1f30be1f41e6f73bad58d.tar.gz" }

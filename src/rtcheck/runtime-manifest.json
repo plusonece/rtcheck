@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "rt": {
+    "distribution": "rt",
+    "version": "0.1.0",
+    "source": "https://github.com/atlas-brown/rt",
+    "source_archive": "https://github.com/atlas-brown/rt/archive/76d4e58bf7ab1a5cafa1f30be1f41e6f73bad58d.tar.gz",
+    "revision": "76d4e58bf7ab1a5cafa1f30be1f41e6f73bad58d",
+    "license": "MIT"
+  },
+  "runtime": {
+    "python_minimum": "3.12",
+    "python_maximum_exclusive": "3.13",
+    "java_minimum": 17,
+    "java_validated": "17.0.21",
+    "platform_validated": "linux-x86_64"
+  },
+  "model_profile": {
+    "id": "rt-stream-0.1.0-byte-0-255-no-lf-v1",
+    "alphabet": "byte values 0 through 255",
+    "line_feed_in_stream_type": false
+  },
+  "resources": {
+    "rt_automaton_jar_sha256": "bbf63c38c5ca08d5f93f2daf7d91f908c625df778f88f1dc3aae7d266af98a55"
+  }
+}

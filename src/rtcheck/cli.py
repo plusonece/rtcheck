@@ -7,6 +7,7 @@ import sys
 from collections.abc import Sequence
 
 from rtcheck import __version__
+from rtcheck.build_info import format_runtime_version
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -17,8 +18,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--version",
-        action="version",
-        version=f"%(prog)s {__version__}",
+        action="store_true",
+        help="show the RTCheck and engine versions",
     )
     parser.add_argument(
         "paths",
@@ -33,6 +34,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the command-line interface and return its process status."""
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.version:
+        print(format_runtime_version(__version__))
+        return 0
 
     if not args.paths:
         parser.print_usage(sys.stderr)
