@@ -86,6 +86,10 @@ class WorkerClient:
     def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
         self.close()
 
+    @property
+    def stderr_lines(self) -> tuple[str, ...]:
+        return tuple(self._stderr_lines)
+
     def scan(
         self,
         path: Path,

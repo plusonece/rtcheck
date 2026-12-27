@@ -10,13 +10,26 @@ from pathlib import Path
 
 from rtcheck import __version__
 from rtcheck.build_info import format_runtime_version
-from rtcheck.config import ConfigOverrides, EffectiveConfig, load_effective_config
+from rtcheck.config import (
+    ConfigOverrides,
+    ConfigError,
+    EffectiveConfig,
+    ResolvedConfig,
+    load_effective_config,
+)
+from rtcheck.coordinator import WorkerClient, WorkerProtocolError
+from rtcheck.discovery import create_scan_plan
+from rtcheck.policy import apply_policy
+from rtcheck.report import render_config_error_json, render_json, render_text
+from rtcheck.result import FileFailure, FileStatus, RunError, ScanReport, ScanResult
+from rtcheck.runtime_env import locate_java_home
 
 
 @dataclass(frozen=True)
 class CLIRequest:
     paths: tuple[str, ...]
     output_format: str
+    invocation_directory: Path
     workspace: Path
     config_source: Path | None
     config: EffectiveConfig
@@ -107,16 +120,37 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     try:
-        create_request(args, Path.cwd())
-    except ValueError as error:
-        print(f"rtcheck: config_error: {error}", file=sys.stderr)
+        request = create_request(args, Path.cwd())
+    except ConfigError as error:
+        if args.format == "json":
+            print(render_config_error_json(str(error)), end="")
+        else:
+            print(f"rtcheck: config_error: {error}", file=sys.stderr)
         return 2
 
-    print(
-        "rtcheck: script scanning is not available in this development build",
-        file=sys.stderr,
-    )
-    return 2
+    if request.output_format == "github":
+        print(
+            "rtcheck: GitHub annotation output is not available in this build",
+            file=sys.stderr,
+        )
+        return 2
+
+    report = execute_request(request)
+    report, exit_code = apply_policy(report, request.config)
+    if request.output_format == "json":
+        print(
+            render_json(
+                report,
+                request.config,
+                request.workspace,
+                request.config_source,
+                exit_code,
+            ),
+            end="",
+        )
+    else:
+        print(render_text(report, request.config, exit_code), end="")
+    return exit_code
 
 
 def positive_integer(value: str) -> int:
@@ -130,6 +164,7 @@ def positive_integer(value: str) -> int:
 
 
 def create_request(args: argparse.Namespace, invocation_directory: Path) -> CLIRequest:
+    invocation = invocation_directory.resolve()
     overrides = ConfigOverrides(
         fail_on=args.fail_on,
         fail_on_incomplete=args.fail_on_incomplete,
@@ -138,11 +173,104 @@ def create_request(args: argparse.Namespace, invocation_directory: Path) -> CLIR
         require_checked_pipeline=args.require_checked_pipeline,
         concretize=args.concretize,
     )
-    resolved = load_effective_config(invocation_directory, overrides)
+    resolved = load_effective_config(invocation, overrides)
     return CLIRequest(
         paths=tuple(args.paths),
         output_format=args.format,
+        invocation_directory=invocation,
         workspace=resolved.workspace,
         config_source=resolved.source,
         config=resolved.effective,
+    )
+
+
+def execute_request(request: CLIRequest) -> ScanReport:
+    if request.config.concretize:
+        return ScanReport(
+            files=(),
+            run_errors=(
+                RunError(
+                    code="unsupported_option",
+                    message="bounded file concretization is not available yet",
+                ),
+            ),
+        )
+
+    resolved_config = ResolvedConfig(
+        workspace=request.workspace,
+        source=request.config_source,
+        effective=request.config,
+    )
+    plan = create_scan_plan(
+        request.paths,
+        request.invocation_directory,
+        resolved_config,
+    )
+    results: list[ScanResult] = []
+    run_errors = list(plan.run_errors)
+
+    if plan.paths:
+        try:
+            java_home = locate_java_home()
+            worker = WorkerClient(java_home)
+        except (OSError, ValueError, WorkerProtocolError) as error:
+            message = str(error)
+            run_errors.append(
+                RunError(code="worker_unavailable", message=message)
+            )
+            results.extend(
+                _failed_result(path, plan.workspace, "worker_unavailable", message)
+                for path in plan.paths
+            )
+        else:
+            with worker:
+                for index, path in enumerate(plan.paths):
+                    try:
+                        results.append(
+                            worker.scan(
+                                path,
+                                plan.workspace,
+                                engine_options={"concretize": False},
+                            )
+                        )
+                    except WorkerProtocolError as error:
+                        message = str(error)
+                        run_errors.append(
+                            RunError(code="worker_unavailable", message=message)
+                        )
+                        results.append(
+                            _failed_result(path, plan.workspace, "worker_crash", message)
+                        )
+                        results.extend(
+                            _failed_result(
+                                pending_path,
+                                plan.workspace,
+                                "worker_unavailable",
+                                "worker stopped before this file was scanned",
+                            )
+                            for pending_path in plan.paths[index + 1 :]
+                        )
+                        break
+            for line in worker.stderr_lines:
+                print(line, file=sys.stderr)
+
+    return ScanReport(
+        files=tuple(results),
+        excluded_count=plan.excluded_count,
+        run_errors=tuple(run_errors),
+    )
+
+
+def _failed_result(path: Path, workspace: Path, code: str, message: str) -> ScanResult:
+    resolved_path = path.resolve()
+    try:
+        display_path = resolved_path.relative_to(workspace).as_posix()
+    except ValueError:
+        display_path = resolved_path.as_posix()
+    return ScanResult(
+        path=display_path,
+        status=FileStatus.FAILED,
+        pipelines_found=None,
+        pipelines_checked=None,
+        failure=FileFailure(code=code, message=message),
     )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 
@@ -44,3 +45,22 @@ def create_engine_environment(
         "PYTHONUTF8": "1",
         "PYTHONDONTWRITEBYTECODE": "1",
     }
+
+
+def locate_java_home() -> Path:
+    """Resolve the JDK selected by JAVA_HOME or the current PATH."""
+    configured_home = os.environ.get("JAVA_HOME")
+    if configured_home:
+        java_home = Path(configured_home).expanduser().resolve()
+        executable = java_home / "bin" / "java"
+        if executable.is_file() and os.access(executable, os.X_OK):
+            return java_home
+        raise ValueError(f"JAVA_HOME does not contain an executable Java: {java_home}")
+
+    executable_path = shutil.which("java")
+    if executable_path is None:
+        raise ValueError("Java 17 or newer was not found on PATH")
+    java_home = Path(executable_path).resolve().parent.parent
+    if not (java_home / "bin" / "java").is_file():
+        raise ValueError(f"cannot determine JAVA_HOME from {executable_path}")
+    return java_home

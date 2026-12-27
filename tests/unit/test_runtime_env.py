@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from rtcheck.runtime_env import create_engine_environment
+from rtcheck.runtime_env import create_engine_environment, locate_java_home
 
 
 def test_engine_environment_uses_private_directories_and_an_explicit_jdk(
@@ -40,3 +40,30 @@ def test_engine_environment_rejects_a_missing_java_executable(
 ) -> None:
     with pytest.raises(ValueError, match="Java executable not found"):
         create_engine_environment(tmp_path / "worker", tmp_path / "missing-jdk")
+
+
+def test_locate_java_home_uses_java_home_or_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    java_path = shutil.which("java")
+    if java_path is None:
+        pytest.skip("Java is required for the RT runtime")
+    expected = Path(java_path).resolve().parent.parent
+
+    monkeypatch.setenv("JAVA_HOME", str(expected))
+    assert locate_java_home() == expected
+
+    monkeypatch.delenv("JAVA_HOME")
+    monkeypatch.setenv("PATH", str(expected / "bin"))
+    assert locate_java_home() == expected
+
+
+def test_locate_java_home_rejects_an_invalid_explicit_home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JAVA_HOME", str(tmp_path / "missing-jdk"))
+
+    with pytest.raises(ValueError, match="JAVA_HOME does not contain"):
+        locate_java_home()

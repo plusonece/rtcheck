@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+import subprocess
+
+
+def rtcheck_executable() -> Path:
+    executable = Path(sys.executable).parent / "rtcheck"
+    assert executable.is_file()
+    return executable
+
+
+def run_cli(directory: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(rtcheck_executable()), *arguments],
+        capture_output=True,
+        check=False,
+        cwd=directory,
+        env=os.environ.copy(),
+        text=True,
+    )
+
+
+def test_cli_scans_one_real_file_and_emits_one_json_report(tmp_path: Path) -> None:
+    script = tmp_path / "deploy.sh"
+    script.write_text("echo abc | cat\n", encoding="utf-8")
+
+    completed = run_cli(tmp_path, "--format", "json", "deploy.sh")
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stderr == ""
+    report = json.loads(completed.stdout)
+    assert report["schema_version"] == 0
+    assert report["summary"]["selected"] == 1
+    assert report["summary"]["checked"] == 1
+    diagnostic = report["files"][0]["diagnostics"][0]
+    assert diagnostic["rule_id"] == "RTC001"
+    assert diagnostic["severity"] == "warning"
+    assert diagnostic["witness"] == "abc"
+    assert report["exit_code"] == 0
+
+    text = run_cli(tmp_path, "deploy.sh")
+    assert text.returncode == 0
+    assert "deploy.sh:1" in text.stdout
+    assert "counterexample: 'abc'" in text.stdout
+
+
+def test_cli_applies_thresholds_and_rule_overrides(tmp_path: Path) -> None:
+    (tmp_path / "deploy.sh").write_text("echo abc | cat\n", encoding="utf-8")
+    (tmp_path / "rtcheck.toml").write_text(
+        '[rules]\nRTC001 = "off"\n',
+        encoding="utf-8",
+    )
+
+    suppressed = run_cli(tmp_path, "--format", "json", "deploy.sh")
+    assert suppressed.returncode == 0
+    assert json.loads(suppressed.stdout)["files"][0]["diagnostics"] == []
+
+    (tmp_path / "rtcheck.toml").unlink()
+    blocking = run_cli(
+        tmp_path,
+        "--format",
+        "json",
+        "--fail-on",
+        "warning",
+        "deploy.sh",
+    )
+    assert blocking.returncode == 1
+    assert json.loads(blocking.stdout)["exit_code"] == 1
+
+
+def test_cli_reports_invalid_config_as_json_without_starting_the_worker(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "rtcheck.toml").write_text("unknown_option = true\n", encoding="utf-8")
+    (tmp_path / "deploy.sh").write_text("echo abc | cat\n", encoding="utf-8")
+
+    completed = run_cli(tmp_path, "--format", "json", "deploy.sh")
+
+    assert completed.returncode == 2
+    report = json.loads(completed.stdout)
+    assert report["run_errors"][0]["code"] == "config_error"
+    assert completed.stderr == ""
+
+
+def test_cli_does_not_claim_unimplemented_formats_or_concretization(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "deploy.sh").write_text("echo abc | cat\n", encoding="utf-8")
+
+    github = run_cli(tmp_path, "--format", "github", "deploy.sh")
+    concrete = run_cli(tmp_path, "--concretize", "deploy.sh")
+
+    assert github.returncode == 2
+    assert "not available" in github.stderr
+    assert concrete.returncode == 2
+    assert "not available yet" in concrete.stdout
+
+
+def test_cli_enforces_partial_and_minimum_checked_pipeline_options(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "compound.sh").write_text(
+        'echo abc | while IFS= read -r line; do echo "$line"; done | echo done\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "plain.sh").write_text("echo no pipeline\n", encoding="utf-8")
+
+    incomplete = run_cli(
+        tmp_path,
+        "--format",
+        "json",
+        "--fail-on-incomplete",
+        "compound.sh",
+    )
+    no_pipeline = run_cli(
+        tmp_path,
+        "--format",
+        "json",
+        "--require-checked-pipeline",
+        "plain.sh",
+    )
+
+    assert incomplete.returncode == 2
+    assert json.loads(incomplete.stdout)["files"][0]["status"] == "partial"
+    assert no_pipeline.returncode == 2
+    assert json.loads(no_pipeline.stdout)["run_errors"][0]["code"] == "no_checked_pipeline"
