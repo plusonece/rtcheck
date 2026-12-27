@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+from importlib import metadata
 from importlib.resources import files
 from typing import Any
 
@@ -94,6 +95,26 @@ def calculate_engine_build_id(manifest: dict[str, Any] | None = None) -> str:
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(canonical_identity).hexdigest()
+
+
+def verify_runtime_installation() -> dict[str, Any]:
+    """Verify the installed RT distribution and its bundled automaton JAR."""
+    manifest = read_runtime_manifest()
+    installed_version = metadata.version(manifest["rt"]["distribution"])
+    if installed_version != manifest["rt"]["version"]:
+        raise RuntimeError(
+            f"RT version mismatch: expected {manifest['rt']['version']}, "
+            f"found {installed_version}"
+        )
+
+    jar = files("rt").joinpath("automaton.jar")
+    if not jar.is_file():
+        raise RuntimeError("the RT automaton JAR is missing")
+    actual_hash = hashlib.sha256(jar.read_bytes()).hexdigest()
+    expected_hash = manifest["resources"]["rt_automaton_jar_sha256"]
+    if actual_hash != expected_hash:
+        raise RuntimeError("the RT automaton JAR does not match the runtime manifest")
+    return manifest
 
 
 def format_runtime_version(tool_version: str) -> str:
