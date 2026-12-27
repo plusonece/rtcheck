@@ -9,6 +9,7 @@ import tempfile
 import threading
 import uuid
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -20,13 +21,95 @@ from rtcheck.result import (
     EngineDiagnostic,
     FileFailure,
     FileStatus,
+    RunError,
+    ScanPlan,
+    ScanReport,
     ScanResult,
 )
-from rtcheck.runtime_env import create_engine_environment
+from rtcheck.runtime_env import create_engine_environment, locate_java_home
 
 
 class WorkerProtocolError(RuntimeError):
     """Raised when the worker cannot honor the versioned IPC contract."""
+
+
+@dataclass(frozen=True)
+class ScanExecution:
+    report: ScanReport
+    worker_pid: int | None
+    worker_stderr: tuple[str, ...] = ()
+
+
+def run_scan_plan(plan: ScanPlan) -> ScanExecution:
+    """Scan files in input order through one worker process."""
+    results: list[ScanResult] = []
+    run_errors = list(plan.run_errors)
+    if not plan.paths:
+        return ScanExecution(
+            report=ScanReport(
+                files=(),
+                excluded_count=plan.excluded_count,
+                run_errors=tuple(run_errors),
+            ),
+            worker_pid=None,
+        )
+
+    try:
+        java_home = locate_java_home()
+        worker = WorkerClient(java_home)
+    except (OSError, ValueError, WorkerProtocolError) as error:
+        message = str(error)
+        run_errors.append(RunError(code="worker_unavailable", message=message))
+        results.extend(
+            _failed_result(path, plan.workspace, "worker_unavailable", message)
+            for path in plan.paths
+        )
+        return ScanExecution(
+            report=ScanReport(
+                files=tuple(results),
+                excluded_count=plan.excluded_count,
+                run_errors=tuple(run_errors),
+            ),
+            worker_pid=None,
+        )
+
+    worker_pid = worker.pid
+    with worker:
+        for index, path in enumerate(plan.paths):
+            try:
+                results.append(
+                    worker.scan(
+                        path,
+                        plan.workspace,
+                        engine_options={"concretize": False},
+                    )
+                )
+            except WorkerProtocolError as error:
+                message = str(error)
+                run_errors.append(RunError(code="worker_unavailable", message=message))
+                results.append(
+                    _failed_result(path, plan.workspace, "worker_crash", message)
+                )
+                results.extend(
+                    _failed_result(
+                        pending_path,
+                        plan.workspace,
+                        "worker_unavailable",
+                        "worker stopped before this file was scanned",
+                    )
+                    for pending_path in plan.paths[index + 1 :]
+                )
+                break
+
+    return ScanExecution(
+        report=ScanReport(
+            files=tuple(results),
+            excluded_count=plan.excluded_count,
+            run_errors=tuple(run_errors),
+        ),
+        worker_pid=worker_pid,
+        worker_stderr=worker.stderr_lines,
+    )
 
 
 class WorkerClient:
@@ -234,3 +317,23 @@ def _deserialize_result(data: dict[str, Any]) -> ScanResult:
         )
     except (KeyError, TypeError, ValueError) as error:
         raise WorkerProtocolError("worker result does not match the protocol") from error
+
+
+def _failed_result(
+    path: Path,
+    workspace: Path,
+    code: str,
+    message: str,
+) -> ScanResult:
+    resolved_path = path.resolve()
+    try:
+        display_path = resolved_path.relative_to(workspace).as_posix()
+    except ValueError:
+        display_path = resolved_path.as_posix()
+    return ScanResult(
+        path=display_path,
+        status=FileStatus.FAILED,
+        pipelines_found=None,
+        pipelines_checked=None,
+        failure=FileFailure(code=code, message=message),
+    )

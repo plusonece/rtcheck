@@ -17,12 +17,11 @@ from rtcheck.config import (
     ResolvedConfig,
     load_effective_config,
 )
-from rtcheck.coordinator import WorkerClient, WorkerProtocolError
+from rtcheck.coordinator import run_scan_plan
 from rtcheck.discovery import create_scan_plan
 from rtcheck.policy import apply_policy
 from rtcheck.report import render_config_error_json, render_json, render_text
-from rtcheck.result import FileFailure, FileStatus, RunError, ScanReport, ScanResult
-from rtcheck.runtime_env import locate_java_home
+from rtcheck.result import RunError, ScanReport
 
 
 @dataclass(frozen=True)
@@ -206,71 +205,7 @@ def execute_request(request: CLIRequest) -> ScanReport:
         request.invocation_directory,
         resolved_config,
     )
-    results: list[ScanResult] = []
-    run_errors = list(plan.run_errors)
-
-    if plan.paths:
-        try:
-            java_home = locate_java_home()
-            worker = WorkerClient(java_home)
-        except (OSError, ValueError, WorkerProtocolError) as error:
-            message = str(error)
-            run_errors.append(
-                RunError(code="worker_unavailable", message=message)
-            )
-            results.extend(
-                _failed_result(path, plan.workspace, "worker_unavailable", message)
-                for path in plan.paths
-            )
-        else:
-            with worker:
-                for index, path in enumerate(plan.paths):
-                    try:
-                        results.append(
-                            worker.scan(
-                                path,
-                                plan.workspace,
-                                engine_options={"concretize": False},
-                            )
-                        )
-                    except WorkerProtocolError as error:
-                        message = str(error)
-                        run_errors.append(
-                            RunError(code="worker_unavailable", message=message)
-                        )
-                        results.append(
-                            _failed_result(path, plan.workspace, "worker_crash", message)
-                        )
-                        results.extend(
-                            _failed_result(
-                                pending_path,
-                                plan.workspace,
-                                "worker_unavailable",
-                                "worker stopped before this file was scanned",
-                            )
-                            for pending_path in plan.paths[index + 1 :]
-                        )
-                        break
-            for line in worker.stderr_lines:
-                print(line, file=sys.stderr)
-
-    return ScanReport(
-        files=tuple(results),
-        excluded_count=plan.excluded_count,
-        run_errors=tuple(run_errors),
-    )
-
-
-def _failed_result(path: Path, workspace: Path, code: str, message: str) -> ScanResult:
-    resolved_path = path.resolve()
-    try:
-        display_path = resolved_path.relative_to(workspace).as_posix()
-    except ValueError:
-        display_path = resolved_path.as_posix()
-    return ScanResult(
-        path=display_path,
-        status=FileStatus.FAILED,
-        pipelines_found=None,
-        pipelines_checked=None,
-        failure=FileFailure(code=code, message=message),
-    )
+    execution = run_scan_plan(plan)
+    for line in execution.worker_stderr:
+        print(line, file=sys.stderr)
+    return execution.report
