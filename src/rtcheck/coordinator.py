@@ -168,6 +168,7 @@ def run_scan_plan(
 
             if worker is None:
                 startup_timeout = min(timeout_seconds, remaining)
+                startup_started = time.perf_counter()
                 try:
                     worker = WorkerClient(
                         java_home,
@@ -175,19 +176,25 @@ def run_scan_plan(
                         command=worker_command,
                     )
                 except WorkerTimeoutError as error:
+                    worker_startup_ms += (
+                        time.perf_counter() - startup_started
+                    ) * 1000
                     if deadline - time.monotonic() <= 0:
                         mark_scan_timeout(index)
                     else:
                         mark_worker_unavailable(index, str(error))
                     break
                 except (OSError, ValueError, WorkerProtocolError) as error:
+                    worker_startup_ms += (
+                        time.perf_counter() - startup_started
+                    ) * 1000
                     mark_worker_unavailable(index, str(error))
                     break
+                worker_startup_ms += (time.perf_counter() - startup_started) * 1000
                 if first_worker_pid is None:
                     first_worker_pid = worker.pid
                 else:
                     worker_restarts += 1
-                worker_startup_ms += worker.startup_ms
 
             path = plan.paths[index]
             remaining = deadline - time.monotonic()
@@ -275,8 +282,6 @@ class WorkerClient:
             prefix="rtcheck-worker-",
             dir=scratch_parent,
         )
-        self.startup_ms = 0.0
-        startup_started = time.perf_counter()
         self._process: subprocess.Popen[bytes] | None = None
         self._stderr_thread: threading.Thread | None = None
         self._stderr_lines: deque[str] = deque(
@@ -313,7 +318,6 @@ class WorkerClient:
             self._stderr_thread.start()
             self.ready = self._read_message(timeout_seconds=startup_timeout_seconds)
             self._validate_ready(self.ready)
-            self.startup_ms = (time.perf_counter() - startup_started) * 1000
         except Exception:
             self.abort()
             raise

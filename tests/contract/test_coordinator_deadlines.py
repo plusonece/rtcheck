@@ -178,6 +178,7 @@ def test_worker_startup_timeout_marks_waiting_files_unavailable(tmp_path: Path) 
     assert execution.report.files[0].failure is not None
     assert execution.report.files[0].failure.code == "worker_unavailable"
     assert execution.report.run_errors[0].code == "worker_unavailable"
+    assert execution.worker_startup_ms > 0
 
 
 @pytest.mark.parametrize(
