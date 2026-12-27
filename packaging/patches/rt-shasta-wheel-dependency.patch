@@ -1,0 +1,5 @@
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -13 +13 @@ dependencies = [
+-    "shasta @ git+https://github.com/binpash/shasta",
++    "shasta==0.5",

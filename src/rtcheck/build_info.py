@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from importlib.resources import files
 from typing import Any
 
@@ -21,9 +22,10 @@ def read_runtime_manifest() -> dict[str, Any]:
     profile = manifest.get("model_profile")
     runtime = manifest.get("runtime")
     resources = manifest.get("resources")
+    packaging = manifest.get("packaging")
     if not all(
         isinstance(section, dict)
-        for section in (rt, profile, runtime, resources)
+        for section in (rt, profile, runtime, resources, packaging)
     ):
         raise ValueError("RTCheck runtime manifest is missing a required section")
     if not all(rt.get(key) for key in ("version", "source", "revision")):
@@ -37,8 +39,61 @@ def read_runtime_manifest() -> dict[str, Any]:
         or any(character not in "0123456789abcdef" for character in jar_hash)
     ):
         raise ValueError("RTCheck runtime manifest has an invalid JAR checksum")
+    shasta = rt.get("shasta")
+    if not isinstance(shasta, dict) or not all(
+        shasta.get(key) for key in ("version", "source", "revision")
+    ):
+        raise ValueError("RTCheck runtime manifest is missing the Shasta identity")
+    for key in (
+        "dependency_lock_sha256",
+        "rt_wheel_metadata_patch_sha256",
+        "rt_source_archive_sha256",
+        "shasta_source_archive_sha256",
+    ):
+        value = packaging.get(key)
+        if (
+            not isinstance(value, str)
+            or len(value) != 64
+            or any(character not in "0123456789abcdef" for character in value)
+        ):
+            raise ValueError(f"RTCheck runtime manifest has an invalid {key}")
 
     return manifest
+
+
+def calculate_engine_build_id(manifest: dict[str, Any] | None = None) -> str:
+    """Hash the immutable inputs that determine RT analysis behavior."""
+    if manifest is None:
+        manifest = read_runtime_manifest()
+
+    identity = {
+        "rt_version": manifest["rt"]["version"],
+        "rt_revision": manifest["rt"]["revision"],
+        "shasta_version": manifest["rt"]["shasta"]["version"],
+        "shasta_revision": manifest["rt"]["shasta"]["revision"],
+        "model_profile": manifest["model_profile"]["id"],
+        "java_minimum": manifest["runtime"]["java_minimum"],
+        "automaton_jar_sha256": manifest["resources"][
+            "rt_automaton_jar_sha256"
+        ],
+        "dependency_lock_sha256": manifest["packaging"]["dependency_lock_sha256"],
+        "rt_wheel_metadata_patch_sha256": manifest["packaging"][
+            "rt_wheel_metadata_patch_sha256"
+        ],
+        "rt_source_archive_sha256": manifest["packaging"][
+            "rt_source_archive_sha256"
+        ],
+        "shasta_source_archive_sha256": manifest["packaging"][
+            "shasta_source_archive_sha256"
+        ],
+    }
+    canonical_identity = json.dumps(
+        identity,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(canonical_identity).hexdigest()
 
 
 def format_runtime_version(tool_version: str) -> str:
@@ -47,8 +102,10 @@ def format_runtime_version(tool_version: str) -> str:
     rt = manifest["rt"]
     runtime = manifest["runtime"]
     profile = manifest["model_profile"]
+    build_id = calculate_engine_build_id(manifest)
     return (
         f"rtcheck {tool_version} "
         f"(RT {rt['version']} @ {rt['revision'][:12]}, "
-        f"model {profile['id']}, Java >= {runtime['java_minimum']})"
+        f"build {build_id[:12]}, model {profile['id']}, "
+        f"Java >= {runtime['java_minimum']})"
     )

@@ -6,7 +6,12 @@
     "source": "https://github.com/atlas-brown/rt",
     "source_archive": "https://github.com/atlas-brown/rt/archive/76d4e58bf7ab1a5cafa1f30be1f41e6f73bad58d.tar.gz",
     "revision": "76d4e58bf7ab1a5cafa1f30be1f41e6f73bad58d",
-    "license": "MIT"
+    "license": "MIT",
+    "shasta": {
+      "version": "0.5",
+      "source": "https://github.com/binpash/shasta",
+      "revision": "63fdd888b2bd69127d9762d87215ac1e9a8a4b53"
+    }
   },
   "runtime": {
     "python_minimum": "3.12",
@@ -22,5 +27,11 @@
   },
   "resources": {
     "rt_automaton_jar_sha256": "bbf63c38c5ca08d5f93f2daf7d91f908c625df778f88f1dc3aae7d266af98a55"
+  },
+  "packaging": {
+    "dependency_lock_sha256": "c0fcc5044e272ce5f8fe0340fb51ce726651062fd982fae83b84d4ffda9b19ca",
+    "rt_wheel_metadata_patch_sha256": "8fc18a065ac1cebda9deecef26246f9abae4cb8475ebe07c4a48bcd908d166a5",
+    "rt_source_archive_sha256": "6870a79615835ff5fdfedd46cb94a273bd9c643cee947bfb11671ef5765101ac",
+    "shasta_source_archive_sha256": "3f4f5fe57227a3d59d1e5f8338a32591506db0a3763012dc871ad11c2fd8ecba"
   }
 }

@@ -16,9 +16,12 @@ The runtime dependency versions and sources are locked in `uv.lock`.
 | --- | --- | --- |
 | JPype1 | 1.8.1 | Apache-2.0 in `licenses/JPype1-LICENSE.txt`; `licenses/JPype1-NOTICE.txt` |
 | libdash | 0.5.3 | BSD terms and bundled-source notice in `licenses/libdash-COPYING.txt` |
+| packaging | 26.4 | Dual-license statement and Apache-2.0 or BSD-2-Clause terms in the three `licenses/packaging-LICENSE*.txt` files |
 | pash-annotations | 0.2.4 | Upstream wheel license in `licenses/pash-annotations-LICENSE.txt` |
 | platformdirs | 4.16.0 | MIT in `licenses/platformdirs-MIT.txt` |
 | PyYAML | 6.0.5 | MIT in `licenses/PyYAML-MIT.txt` |
 | Shasta | 0.5 at `63fdd888b2bd69127d9762d87215ac1e9a8a4b53` | MIT in `licenses/Shasta-MIT.txt` |
 
 When a runtime dependency changes, refresh this inventory from the resolved wheel metadata, compare the bundled license text with the upstream source, and run the license check before building a release archive.
+
+The Linux bundle applies [`patches/rt-shasta-wheel-dependency.patch`](patches/rt-shasta-wheel-dependency.patch) to RT's packaging metadata. It changes the wheel dependency to the Shasta distribution version included in the bundle. The RT and Shasta source revisions remain recorded in the runtime manifest and wheelhouse manifest.

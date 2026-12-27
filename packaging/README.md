@@ -4,4 +4,30 @@ The first runtime target is Linux x86-64 with Python 3.12 and Java 17. Until oth
 
 The embedded `runtime-manifest.json` records RT identity, the tested runtime, and the regular-type profile exposed by that RT revision. The profile describes its native byte range and line-feed behavior. It does not claim that every command, option, shell dialect, locale, or record format is supported.
 
-Update the lockfile with the repository's Python 3.12 and the pinned uv version. Review every source revision and dependency change, rerun the clean-environment JVM smoke test, and update the runtime manifest and third-party notices when the packaged engine or resources change. The release bundle and wheelhouse generation are implemented and verified in C05.
+Update the lockfile with the repository's Python 3.12 and the pinned uv version. Review every source revision and dependency change, rerun the clean-environment JVM smoke test, and update the runtime manifest and third-party notices when the packaged engine or resources change.
+
+The Linux bundle build downloads the source archives for the recorded RT and Shasta commits and verifies their SHA-256 values before unpacking them. A small, versioned patch changes RT's Shasta dependency metadata to `shasta==0.5`. The bundled Shasta wheel is built from the commit in `uv.lock`, so installation resolves entirely from the included wheelhouse. The bundle records each wheel's filename, version, size, and SHA-256, then verifies every archive file before installation.
+
+## Build the Linux candidate
+
+Use Python 3.12, Java 17 or newer, uv 0.14.0, `curl`, `patch`, and `tar` on Linux x86-64.
+
+```sh
+packaging/build-linux-bundle.sh dist/rtcheck-linux-x86_64-py312.tar.gz
+```
+
+The build downloads the pinned sources and wheel dependencies. It writes a `.sha256` sidecar next to the archive.
+
+## Install from the candidate
+
+Verify the outer checksum, extract the archive, create and activate a Python 3.12 virtual environment, then run the included installer.
+
+```sh
+sha256sum -c rtcheck-linux-x86_64-py312.tar.gz.sha256
+tar -xzf rtcheck-linux-x86_64-py312.tar.gz
+python3.12 -m venv .venv
+. .venv/bin/activate
+./rtcheck-linux-x86_64-py312/install.sh
+```
+
+The installer checks Python, Java and the bundle's internal checksums. It installs only from the included wheelhouse and works without a package-index connection. The candidate is for Linux x86-64, Python 3.12, and Java 17 or newer.
