@@ -32,7 +32,11 @@ class RTAdapter:
             self.analyze_file(path, plan.workspace)
             for path in plan.paths
         )
-        return ScanReport(files=results)
+        return ScanReport(
+            files=results,
+            excluded_count=plan.excluded_count,
+            run_errors=plan.run_errors,
+        )
 
     def analyze_file(self, path: Path, workspace: Path) -> ScanResult:
         display_path = self._display_path(path, workspace)

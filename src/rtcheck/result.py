@@ -18,6 +18,8 @@ class FileStatus(StrEnum):
 class ScanPlan:
     workspace: Path
     paths: tuple[Path, ...]
+    excluded_count: int = 0
+    run_errors: tuple[RunError, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -68,4 +70,5 @@ class RunError:
 @dataclass(frozen=True)
 class ScanReport:
     files: tuple[ScanResult, ...]
+    excluded_count: int = 0
     run_errors: tuple[RunError, ...] = ()

@@ -19,6 +19,7 @@ The runtime dependency versions and sources are locked in `uv.lock`.
 | packaging | 26.4 | Dual-license statement and Apache-2.0 or BSD-2-Clause terms in the three `licenses/packaging-LICENSE*.txt` files |
 | pash-annotations | 0.2.4 | Upstream wheel license in `licenses/pash-annotations-LICENSE.txt` |
 | platformdirs | 4.16.0 | MIT in `licenses/platformdirs-MIT.txt` |
+| pathspec | 1.1.1 | MPL-2.0 in `licenses/pathspec-MPL-2.0.txt` |
 | PyYAML | 6.0.5 | MIT in `licenses/PyYAML-MIT.txt` |
 | Shasta | 0.5 at `63fdd888b2bd69127d9762d87215ac1e9a8a4b53` | MIT in `licenses/Shasta-MIT.txt` |
 

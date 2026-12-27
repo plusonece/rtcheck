@@ -125,6 +125,10 @@ print(json.dumps({"status": result.status.value, "witness": result.diagnostics[0
     assert f"build {manifest['engine_build_id'][:12]}" in version.stdout
     assert any(wheel["name"] == "rt" for wheel in manifest["wheels"])
     assert any(wheel["name"] == "shasta" for wheel in manifest["wheels"])
+    assert any(
+        wheel["name"] == "pathspec" and wheel["version"] == "1.1.1"
+        for wheel in manifest["wheels"]
+    )
     for wheel in manifest["wheels"]:
         wheel_path = bundle_directory / "wheelhouse" / wheel["filename"]
         assert wheel_path.stat().st_size == wheel["size_bytes"]
