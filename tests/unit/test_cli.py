@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
-from rtcheck.cli import main
+from rtcheck.cli import create_request, main, parse_arguments
 
 
 def test_help_is_available_without_the_analysis_engine(
@@ -49,3 +50,56 @@ def test_scan_requires_a_path(capsys: pytest.CaptureFixture[str]) -> None:
 
     error = capsys.readouterr().err
     assert "provide a shell script or directory" in error
+
+
+def test_cli_options_resolve_to_one_effective_request(tmp_path: Path) -> None:
+    (tmp_path / "rtcheck.toml").write_text(
+        'fail_on = "warning"\nscan_timeout_seconds = 90\n',
+        encoding="utf-8",
+    )
+    arguments = parse_arguments(
+        [
+            "--format",
+            "json",
+            "--fail-on",
+            "none",
+            "--timeout",
+            "7",
+            "--require-checked-pipeline",
+            "--concretize",
+            "--",
+            "-draft.sh",
+        ]
+    )
+
+    request = create_request(arguments, tmp_path)
+
+    assert request.paths == ("-draft.sh",)
+    assert request.output_format == "json"
+    assert request.workspace == tmp_path.resolve()
+    assert request.config_source == (tmp_path / "rtcheck.toml").resolve()
+    assert request.config.fail_on == "none"
+    assert request.config.timeout_seconds == 7
+    assert request.config.scan_timeout_seconds == 90
+    assert request.config.require_checked_pipeline is True
+    assert request.config.concretize is True
+
+
+def test_cli_rejects_nonpositive_timeout() -> None:
+    with pytest.raises(SystemExit) as raised:
+        parse_arguments(["--timeout", "0", "script.sh"])
+
+    assert raised.value.code == 2
+
+
+def test_cli_reports_config_error_before_attempting_a_scan(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / "rtcheck.toml").write_text("fail_on = 0\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    assert main(["script.sh"]) == 2
+
+    assert "config_error" in capsys.readouterr().err
