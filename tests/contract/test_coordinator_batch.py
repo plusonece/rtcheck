@@ -21,6 +21,7 @@ def test_batch_reuses_one_worker_and_produces_order_independent_results(
     execution = run_scan_plan(plan)
 
     assert execution.worker_pid is not None
+    assert len(execution.report.files) == 3
     assert [result.path for result in execution.report.files] == [
         "mismatch.sh",
         "plain.sh",

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -7,6 +8,8 @@ from pathlib import Path
 import pytest
 
 from rtcheck.cli import create_request, main, parse_arguments
+from rtcheck.coordinator import ScanExecution
+from rtcheck.result import RunError, ScanReport
 
 
 def test_help_is_available_without_the_analysis_engine(
@@ -103,3 +106,27 @@ def test_cli_reports_config_error_before_attempting_a_scan(
     assert main(["script.sh"]) == 2
 
     assert "config_error" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("signal_exit", [130, 143])
+def test_cli_preserves_signal_exit_code(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    signal_exit: int,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        "rtcheck.cli.execute_request",
+        lambda request: ScanExecution(
+            report=ScanReport(
+                files=(),
+                run_errors=(RunError("interrupted", "scan interrupted"),),
+            ),
+            worker_pid=1,
+            exit_code_override=signal_exit,
+        ),
+    )
+
+    assert main(["--format", "json", "script.sh"]) == signal_exit
+    assert json.loads(capsys.readouterr().out)["exit_code"] == signal_exit

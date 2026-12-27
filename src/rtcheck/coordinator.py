@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import json
+import os
+import selectors
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Sequence, Callable
 
 from rtcheck import __version__
 from rtcheck.build_info import calculate_engine_build_id, read_runtime_manifest
@@ -33,17 +37,91 @@ class WorkerProtocolError(RuntimeError):
     """Raised when the worker cannot honor the versioned IPC contract."""
 
 
+class WorkerTimeoutError(WorkerProtocolError):
+    """Raised when a worker misses a startup or request deadline."""
+
+
+class WorkerRequestError(WorkerProtocolError):
+    """Raised when a healthy worker rejects one scan request."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"worker {code}: {message}")
+        self.code = code
+
+
+class ScanInterrupted(Exception):
+    """Carries a handled process signal through the scan coordinator."""
+
+    def __init__(self, signum: int) -> None:
+        super().__init__(signal.Signals(signum).name)
+        self.signum = signum
+
+
 @dataclass(frozen=True)
 class ScanExecution:
     report: ScanReport
     worker_pid: int | None
     worker_stderr: tuple[str, ...] = ()
+    worker_restarts: int = 0
+    exit_code_override: int | None = None
 
 
-def run_scan_plan(plan: ScanPlan) -> ScanExecution:
-    """Scan files in input order through one worker process."""
+def run_scan_plan(
+    plan: ScanPlan,
+    timeout_seconds: float = 30,
+    scan_timeout_seconds: float = 120,
+    worker_command: Sequence[str] | None = None,
+) -> ScanExecution:
+    """Scan files in order, restarting workers within one total deadline."""
     results: list[ScanResult] = []
     run_errors = list(plan.run_errors)
+    worker_stderr: list[str] = []
+    worker: WorkerClient | None = None
+    first_worker_pid: int | None = None
+    worker_restarts = 0
+    exit_code_override: int | None = None
+    deadline = time.monotonic() + scan_timeout_seconds
+    index = 0
+    previous_handlers: dict[int, Any] = {}
+    java_home: Path | None = None
+
+    def stop_worker(abort: bool) -> None:
+        nonlocal worker
+        if worker is None:
+            return
+        if abort:
+            worker.abort()
+        else:
+            worker.close()
+        worker_stderr.extend(worker.stderr_lines)
+        worker = None
+
+    def mark_scan_timeout(start_index: int) -> None:
+        for pending_path in plan.paths[start_index:]:
+            results.append(
+                _failed_result(
+                    pending_path,
+                    plan.workspace,
+                    "scan_timeout",
+                    "total scan deadline expired",
+                )
+            )
+        run_errors.append(
+            RunError(code="scan_timeout", message="total scan deadline expired")
+        )
+
+    def mark_worker_unavailable(start_index: int, message: str) -> None:
+        for pending_path in plan.paths[start_index:]:
+            results.append(
+                _failed_result(
+                    pending_path,
+                    plan.workspace,
+                    "worker_unavailable",
+                    message,
+                )
+            )
+        run_errors.append(RunError(code="worker_unavailable", message=message))
+
     if not plan.paths:
         return ScanExecution(
             report=ScanReport(
@@ -54,52 +132,101 @@ def run_scan_plan(plan: ScanPlan) -> ScanExecution:
             worker_pid=None,
         )
 
-    try:
-        java_home = locate_java_home()
-        worker = WorkerClient(java_home)
-    except (OSError, ValueError, WorkerProtocolError) as error:
-        message = str(error)
-        run_errors.append(RunError(code="worker_unavailable", message=message))
-        results.extend(
-            _failed_result(path, plan.workspace, "worker_unavailable", message)
-            for path in plan.paths
-        )
-        return ScanExecution(
-            report=ScanReport(
-                files=tuple(results),
-                excluded_count=plan.excluded_count,
-                run_errors=tuple(run_errors),
-            ),
-            worker_pid=None,
-        )
+    def handle_signal(signum: int, frame: Any) -> None:
+        raise ScanInterrupted(signum)
 
-    worker_pid = worker.pid
-    with worker:
-        for index, path in enumerate(plan.paths):
-            try:
-                results.append(
-                    worker.scan(
-                        path,
-                        plan.workspace,
-                        engine_options={"concretize": False},
+    try:
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            previous_handlers[signum] = signal.signal(signum, handle_signal)
+        try:
+            java_home = locate_java_home()
+        except (OSError, ValueError) as error:
+            mark_worker_unavailable(0, str(error))
+
+        while index < len(plan.paths) and java_home is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                mark_scan_timeout(index)
+                break
+
+            if worker is None:
+                startup_timeout = min(timeout_seconds, remaining)
+                try:
+                    worker = WorkerClient(
+                        java_home,
+                        startup_timeout_seconds=startup_timeout,
+                        command=worker_command,
                     )
+                except WorkerTimeoutError as error:
+                    if deadline - time.monotonic() <= 0:
+                        mark_scan_timeout(index)
+                    else:
+                        mark_worker_unavailable(index, str(error))
+                    break
+                except (OSError, ValueError, WorkerProtocolError) as error:
+                    mark_worker_unavailable(index, str(error))
+                    break
+                if first_worker_pid is None:
+                    first_worker_pid = worker.pid
+                else:
+                    worker_restarts += 1
+
+            path = plan.paths[index]
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                stop_worker(abort=True)
+                mark_scan_timeout(index)
+                break
+
+            try:
+                result = worker.scan(
+                    path,
+                    plan.workspace,
+                    engine_options={"concretize": False},
+                    timeout_seconds=min(timeout_seconds, remaining),
                 )
+                results.append(result)
+                index += 1
+            except WorkerRequestError as error:
+                results.append(
+                    _failed_result(path, plan.workspace, error.code, str(error))
+                )
+                index += 1
+            except WorkerTimeoutError as error:
+                stop_worker(abort=True)
+                if deadline - time.monotonic() <= 0:
+                    mark_scan_timeout(index)
+                    break
+                results.append(
+                    _failed_result(path, plan.workspace, "timeout", str(error))
+                )
+                index += 1
             except WorkerProtocolError as error:
+                stop_worker(abort=True)
                 message = str(error)
-                run_errors.append(RunError(code="worker_unavailable", message=message))
+                run_errors.append(RunError(code="worker_crash", message=message))
                 results.append(
                     _failed_result(path, plan.workspace, "worker_crash", message)
                 )
-                results.extend(
-                    _failed_result(
-                        pending_path,
-                        plan.workspace,
-                        "worker_unavailable",
-                        "worker stopped before this file was scanned",
-                    )
-                    for pending_path in plan.paths[index + 1 :]
-                )
-                break
+                index += 1
+    except ScanInterrupted as interrupted:
+        for signum in previous_handlers:
+            signal.signal(signum, signal.SIG_IGN)
+        stop_worker(abort=True)
+        message = f"scan interrupted by {signal.Signals(interrupted.signum).name}"
+        for pending_path in plan.paths[index:]:
+            results.append(
+                _failed_result(pending_path, plan.workspace, "interrupted", message)
+            )
+        run_errors.append(RunError(code="interrupted", message=message))
+        exit_code_override = 130 if interrupted.signum == signal.SIGINT else 143
+    finally:
+        for signum in previous_handlers:
+            signal.signal(signum, signal.SIG_IGN)
+        if worker is not None:
+            stop_worker(abort=False)
+        for signum, previous_handler in previous_handlers.items():
+            signal.signal(signum, previous_handler)
 
     return ScanExecution(
         report=ScanReport(
@@ -107,8 +234,10 @@ def run_scan_plan(plan: ScanPlan) -> ScanExecution:
             excluded_count=plan.excluded_count,
             run_errors=tuple(run_errors),
         ),
-        worker_pid=worker_pid,
-        worker_stderr=worker.stderr_lines,
+        worker_pid=first_worker_pid,
+        worker_stderr=tuple(worker_stderr),
+        worker_restarts=worker_restarts,
+        exit_code_override=exit_code_override,
     )
 
 
@@ -120,14 +249,17 @@ class WorkerClient:
         java_home: Path,
         scratch_parent: Path | None = None,
         command: Sequence[str] | None = None,
+        startup_timeout_seconds: float = 30,
     ) -> None:
         self._temporary_directory = tempfile.TemporaryDirectory(
             prefix="rtcheck-worker-",
             dir=scratch_parent,
         )
-        self._process: subprocess.Popen[str] | None = None
+        self._process: subprocess.Popen[bytes] | None = None
         self._stderr_thread: threading.Thread | None = None
         self._stderr_lines: deque[str] = deque(maxlen=100)
+        self._stdout_buffer = bytearray()
+        self._selector: selectors.BaseSelector | None = None
         self._closed = False
         default_command = [sys.executable, "-I", "-m", "rtcheck.worker"]
         try:
@@ -139,22 +271,24 @@ class WorkerClient:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
+                bufsize=0,
                 env=environment,
+                start_new_session=(os.name == "posix"),
             )
+            if self._process.stdout is None:
+                raise WorkerProtocolError("worker output pipe was not created")
+            self._selector = selectors.DefaultSelector()
+            self._selector.register(self._process.stdout, selectors.EVENT_READ)
             self._stderr_thread = threading.Thread(
                 target=self._drain_stderr,
                 name="rtcheck-worker-stderr",
                 daemon=True,
             )
             self._stderr_thread.start()
-            self.ready = self._read_message()
+            self.ready = self._read_message(timeout_seconds=startup_timeout_seconds)
             self._validate_ready(self.ready)
         except Exception:
-            self.close()
+            self.abort()
             raise
 
     @property
@@ -178,6 +312,7 @@ class WorkerClient:
         path: Path,
         workspace: Path,
         engine_options: dict[str, object] | None = None,
+        timeout_seconds: float = 30,
     ) -> ScanResult:
         request_id = uuid.uuid4().hex
         message = {
@@ -188,14 +323,19 @@ class WorkerClient:
             "workspace": str(workspace.resolve()),
             "engine_options": engine_options or {"concretize": False},
         }
+        deadline = time.monotonic() + timeout_seconds
         self._write_message(message)
-        response = self._read_message()
+        try:
+            response = self._read_message(deadline=deadline)
+        except WorkerTimeoutError:
+            self.abort()
+            raise
         if response.get("request_id") != request_id:
             raise WorkerProtocolError("worker returned a mismatched request_id")
         if response.get("type") == "error":
-            raise WorkerProtocolError(
-                f"worker {response.get('code', 'error')}: "
-                f"{response.get('message', 'unknown worker error')}"
+            raise WorkerRequestError(
+                str(response.get("code", "error")),
+                str(response.get("message", "unknown worker error")),
             )
         if response.get("type") != "result":
             raise WorkerProtocolError("worker returned an unexpected message type")
@@ -207,7 +347,6 @@ class WorkerClient:
     def close(self) -> None:
         if self._closed:
             return
-        self._closed = True
         process = self._process
         if process is not None:
             if process.stdin is not None and not process.stdin.closed:
@@ -218,12 +357,47 @@ class WorkerClient:
             try:
                 process.wait(timeout=2)
             except subprocess.TimeoutExpired:
+                self.abort()
+                return
+        self._finalize()
+
+    def abort(self) -> None:
+        """Kill and reap the worker process group immediately."""
+        if self._closed:
+            return
+        process = self._process
+        if process is not None and process.poll() is None:
+            if os.name == "posix":
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except OSError:
+                    process.kill()
+            else:
+                process.kill()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
-            if self._stderr_thread is not None:
-                self._stderr_thread.join(timeout=2)
-            for stream in (process.stdout, process.stderr):
-                if stream is not None:
+        self._finalize()
+
+    def _finalize(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self._stderr_thread is not None:
+            self._stderr_thread.join(timeout=2)
+        if self._selector is not None:
+            self._selector.close()
+        if self._process is not None:
+            for stream in (
+                self._process.stdin,
+                self._process.stdout,
+                self._process.stderr,
+            ):
+                if stream is not None and not stream.closed:
                     stream.close()
         self._temporary_directory.cleanup()
 
@@ -232,30 +406,58 @@ class WorkerClient:
         if process is None or process.stdin is None or process.stdin.closed:
             raise WorkerProtocolError("worker input stream is unavailable")
         try:
-            process.stdin.write(
+            data = (
                 json.dumps(message, ensure_ascii=False, separators=(",", ":"))
                 + "\n"
-            )
+            ).encode("utf-8")
+            remaining = memoryview(data)
+            while remaining:
+                written = process.stdin.write(remaining)
+                if written is None or written <= 0:
+                    raise BrokenPipeError("worker input pipe closed")
+                remaining = remaining[written:]
             process.stdin.flush()
         except (BrokenPipeError, OSError) as error:
             raise WorkerProtocolError(self._failure_message("worker input failed")) from error
 
-    def _read_message(self) -> dict[str, Any]:
+    def _read_message(
+        self,
+        timeout_seconds: float | None = None,
+        deadline: float | None = None,
+    ) -> dict[str, Any]:
         process = self._process
-        if process is None or process.stdout is None:
+        if process is None or process.stdout is None or self._selector is None:
             raise WorkerProtocolError("worker output stream is unavailable")
-        line = process.stdout.readline()
-        if not line:
-            raise WorkerProtocolError(self._failure_message("worker closed its output"))
-        try:
-            message = json.loads(line)
-        except json.JSONDecodeError as error:
-            raise WorkerProtocolError("worker emitted invalid JSON") from error
-        if not isinstance(message, dict):
-            raise WorkerProtocolError("worker message must be a JSON object")
-        if message.get("protocol_version") != PROTOCOL_VERSION:
-            raise WorkerProtocolError("worker protocol version mismatch")
-        return message
+        if deadline is None and timeout_seconds is not None:
+            deadline = time.monotonic() + timeout_seconds
+
+        while True:
+            newline_index = self._stdout_buffer.find(b"\n")
+            if newline_index >= 0:
+                raw_line = bytes(self._stdout_buffer[:newline_index])
+                del self._stdout_buffer[: newline_index + 1]
+                try:
+                    message = json.loads(raw_line.decode("utf-8"))
+                except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                    raise WorkerProtocolError("worker emitted invalid JSON") from error
+                if not isinstance(message, dict):
+                    raise WorkerProtocolError("worker message must be a JSON object")
+                if message.get("protocol_version") != PROTOCOL_VERSION:
+                    raise WorkerProtocolError("worker protocol version mismatch")
+                return message
+
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                raise WorkerTimeoutError("worker response deadline expired")
+            events = self._selector.select(remaining)
+            if not events:
+                raise WorkerTimeoutError("worker response deadline expired")
+            chunk = os.read(process.stdout.fileno(), 65536)
+            if not chunk:
+                raise WorkerProtocolError(
+                    self._failure_message("worker closed its output")
+                )
+            self._stdout_buffer.extend(chunk)
 
     def _validate_ready(self, message: dict[str, Any]) -> None:
         if message.get("type") != "ready":
@@ -290,8 +492,10 @@ class WorkerClient:
         process = self._process
         if process is None or process.stderr is None:
             return
-        for line in process.stderr:
-            self._stderr_lines.append(line.rstrip("\r\n")[:4096])
+        for line in iter(process.stderr.readline, b""):
+            self._stderr_lines.append(
+                line.decode("utf-8", errors="replace").rstrip("\r\n")[:4096]
+            )
 
     def _failure_message(self, fallback: str) -> str:
         if self._stderr_lines:

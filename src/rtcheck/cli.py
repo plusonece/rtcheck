@@ -17,7 +17,7 @@ from rtcheck.config import (
     ResolvedConfig,
     load_effective_config,
 )
-from rtcheck.coordinator import run_scan_plan
+from rtcheck.coordinator import ScanExecution, run_scan_plan
 from rtcheck.discovery import create_scan_plan
 from rtcheck.policy import apply_policy
 from rtcheck.report import render_config_error_json, render_json, render_text
@@ -134,8 +134,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
 
-    report = execute_request(request)
-    report, exit_code = apply_policy(report, request.config)
+    execution = execute_request(request)
+    report, exit_code = apply_policy(execution.report, request.config)
+    if execution.exit_code_override is not None:
+        exit_code = execution.exit_code_override
+    for line in execution.worker_stderr:
+        print(line, file=sys.stderr)
     if request.output_format == "json":
         print(
             render_json(
@@ -183,16 +187,19 @@ def create_request(args: argparse.Namespace, invocation_directory: Path) -> CLIR
     )
 
 
-def execute_request(request: CLIRequest) -> ScanReport:
+def execute_request(request: CLIRequest) -> ScanExecution:
     if request.config.concretize:
-        return ScanReport(
-            files=(),
-            run_errors=(
-                RunError(
-                    code="unsupported_option",
-                    message="bounded file concretization is not available yet",
+        return ScanExecution(
+            report=ScanReport(
+                files=(),
+                run_errors=(
+                    RunError(
+                        code="unsupported_option",
+                        message="bounded file concretization is not available yet",
+                    ),
                 ),
             ),
+            worker_pid=None,
         )
 
     resolved_config = ResolvedConfig(
@@ -205,7 +212,8 @@ def execute_request(request: CLIRequest) -> ScanReport:
         request.invocation_directory,
         resolved_config,
     )
-    execution = run_scan_plan(plan)
-    for line in execution.worker_stderr:
-        print(line, file=sys.stderr)
-    return execution.report
+    return run_scan_plan(
+        plan,
+        timeout_seconds=request.config.timeout_seconds,
+        scan_timeout_seconds=request.config.scan_timeout_seconds,
+    )
