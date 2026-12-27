@@ -1,0 +1,157 @@
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+from rtcheck.runtime_env import create_engine_environment
+
+
+def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
+    tmp_path: Path,
+) -> None:
+    java_path = shutil.which("java")
+    assert java_path is not None
+    java_home = Path(java_path).resolve().parent.parent
+
+    concrete_data = tmp_path / "concrete-data.txt"
+    concrete_data.write_text("SECRET_DATA_FROM_DISK\n", encoding="utf-8")
+    non_execution_marker = tmp_path / "must-not-be-created"
+
+    samples = {
+        "multiple.sh": "echo one | echo first\necho two | echo second\n",
+        "mixed.sh": (
+            "echo one | echo first\n"
+            'echo abc | while IFS= read -r line; do echo "$line"; done | echo done\n'
+        ),
+        "mismatch.sh": "echo abc | cat\n",
+        "compound.sh": (
+            'echo abc | while IFS= read -r line; do echo "$line"; done | echo done\n'
+        ),
+        "redirection.sh": "echo abc | cat > output.txt\n",
+        "concretize.sh": (
+            f'# @concretize INPUT : "{concrete_data}"\n'
+            'cat "$INPUT" | echo done\n'
+        ),
+        "output-assertion.sh": (
+            '# @assert_output "echo abc" : "def"\n'
+            "echo abc | echo done\n"
+        ),
+        "contains-assertion.sh": (
+            '# @assert_output_contains "echo abc" : "def"\n'
+            "echo abc | echo done\n"
+        ),
+        "no-pipeline.sh": "echo no pipeline\n",
+        "invalid-syntax.sh": "echo text |\n",
+        "not-executed.sh": f"touch {non_execution_marker} | echo done\n",
+    }
+    paths: list[Path] = []
+    for name, source in samples.items():
+        path = tmp_path / name
+        path.write_text(source, encoding="utf-8")
+        paths.append(path)
+    invalid_encoding = tmp_path / "invalid-encoding.sh"
+    invalid_encoding.write_bytes(b"echo \xff | cat\n")
+    paths.append(invalid_encoding)
+
+    source = textwrap.dedent(
+        """
+        import json
+        import sys
+        from dataclasses import asdict
+        from pathlib import Path
+
+        from rtcheck.result import ScanPlan
+        from rtcheck.rt_adapter import RTAdapter
+        from rt.regular_types.stream_type import StreamType
+
+        root = Path(sys.argv[1])
+        paths = tuple(root / name for name in json.loads(sys.argv[2]))
+        report = RTAdapter().analyze_plan(ScanPlan(root, paths))
+        results = []
+        for result in report.files:
+            results.append({
+                "path": result.path,
+                "status": result.status.value,
+                "pipelines_found": result.pipelines_found,
+                "pipelines_checked": result.pipelines_checked,
+                "diagnostics": [asdict(item) for item in result.diagnostics],
+                "coverage_events": [asdict(item) for item in result.coverage_events],
+                "failure": asdict(result.failure) if result.failure else None,
+            })
+        actual = StreamType.from_pattern("a\\tb")
+        expected = StreamType.from_pattern("a[0-9]b")
+        _, raw_witness = actual.is_subtype(expected, with_witness=True)
+        print(json.dumps({"results": results, "raw_witness": raw_witness}))
+        """
+    )
+    environment = create_engine_environment(tmp_path / "worker", java_home)
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            source,
+            str(tmp_path),
+            json.dumps([path.name for path in paths]),
+        ],
+        capture_output=True,
+        check=False,
+        env=environment,
+        text=True,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    report = json.loads(completed.stdout)
+    results = {result["path"]: result for result in report["results"]}
+
+    assert results["multiple.sh"]["status"] == "checked"
+    assert results["multiple.sh"]["pipelines_found"] == 2
+    assert results["multiple.sh"]["pipelines_checked"] == 2
+
+    mixed = results["mixed.sh"]
+    assert mixed["status"] == "partial"
+    assert mixed["pipelines_found"] == 2
+    assert mixed["pipelines_checked"] == 1
+
+    mismatch = results["mismatch.sh"]
+    assert mismatch["status"] == "checked"
+    assert mismatch["diagnostics"][0]["kind"] == "input_mismatch"
+    assert mismatch["diagnostics"][0]["command"] == "cat"
+    assert mismatch["diagnostics"][0]["line"] == 1
+    assert mismatch["diagnostics"][0]["witness"] == "abc"
+
+    compound = results["compound.sh"]
+    assert compound["status"] == "partial"
+    assert compound["pipelines_found"] == 1
+    assert compound["pipelines_checked"] == 0
+    assert compound["coverage_events"][0]["kind"] == "unsupported_pipeline"
+    assert "WhileNode" in compound["coverage_events"][0]["message"]
+
+    redirection = results["redirection.sh"]
+    assert redirection["status"] == "partial"
+    assert redirection["coverage_events"][0]["command"] == "cat"
+    assert not (tmp_path / "output.txt").exists()
+
+    concretize = results["concretize.sh"]
+    assert concretize["status"] == "partial"
+    assert concretize["coverage_events"][0]["kind"] == "concretization_unavailable"
+    assert concretize["coverage_events"][0]["line"] == 1
+    assert "SECRET_DATA_FROM_DISK" not in completed.stdout
+
+    output_assertion = results["output-assertion.sh"]["diagnostics"][0]
+    assert output_assertion["kind"] == "assertion_violation"
+    assert output_assertion["line"] == 2
+    assert output_assertion["expected_type"] == "def"
+
+    contains_assertion = results["contains-assertion.sh"]["diagnostics"][0]
+    assert contains_assertion["kind"] == "contains_violation"
+    assert contains_assertion["witness"] == "def"
+
+    assert results["no-pipeline.sh"]["status"] == "no_pipeline"
+    assert results["invalid-syntax.sh"]["failure"]["code"] == "parse_error"
+    assert results["invalid-encoding.sh"]["failure"]["code"] == "decode_error"
+    assert not non_execution_marker.exists()
+    assert report["raw_witness"] == "a\tb"
