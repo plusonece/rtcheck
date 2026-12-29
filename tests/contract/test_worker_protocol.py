@@ -18,7 +18,7 @@ def java_home() -> Path:
 
 def test_worker_handshake_and_sequential_requests(tmp_path: Path) -> None:
     first = tmp_path / "first.sh"
-    first.write_text("echo abc | cat\n", encoding="utf-8")
+    first.write_text("echo abc | grep -F abc\n", encoding="utf-8")
     second = tmp_path / "second.sh"
     second.write_text("echo one | echo two\n", encoding="utf-8")
     workspace = tmp_path.resolve()
@@ -35,7 +35,12 @@ def test_worker_handshake_and_sequential_requests(tmp_path: Path) -> None:
         assert ready["engine_build_id"]
         assert ready["model_profile"] == "rt-stream-0.1.0-byte-0-255-no-lf-v1"
         assert first_result.path == "first.sh"
-        assert first_result.diagnostics[0].witness == "abc"
+        assert first_result.status.value == "checked"
+        assert first_result.diagnostics == ()
+        assert first_result.model_coverage[0].command == "echo"
+        assert first_result.model_coverage[1].model_source == "rt_extended_python"
+        assert first_result.model_coverage[1].precision == "approximate"
+        assert first_result.coverage_events[0].kind == "model_approximation"
         assert second_result.status.value == "checked"
         assert second_result.diagnostics == ()
 

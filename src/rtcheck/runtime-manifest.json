@@ -1,5 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "command_model_catalog_revision": 1,
+  "command_model_catalog_sha256": "cc39ca5c50882c6fa076d576249251813f5622f1004635bb2b46c9aab4437176",
   "rt": {
     "distribution": "rt",
     "version": "0.1.0",
@@ -40,6 +42,7 @@
     "source_bytes": 2097152,
     "protocol_line_bytes": 8388608,
     "stderr_line_bytes": 4096,
-    "stderr_capture_bytes": 65536
+    "stderr_capture_bytes": 65536,
+    "model_coverage_records_per_file": 1024
   }
 }

@@ -174,7 +174,7 @@ def test_real_worker_rejects_invalid_json_and_accepts_the_next_message(
     tmp_path: Path,
 ) -> None:
     script = tmp_path / "script.sh"
-    script.write_text("echo abc | cat\n", encoding="utf-8")
+    script.write_text("echo abc | grep -F abc\n", encoding="utf-8")
     with WorkerClient(locate_java_home(), scratch_parent=tmp_path) as worker:
         assert worker._process is not None and worker._process.stdin is not None
         worker._process.stdin.write(b"{bad json\n")
@@ -183,4 +183,6 @@ def test_real_worker_rejects_invalid_json_and_accepts_the_next_message(
         assert response["type"] == "error"
         assert response["code"] == "protocol_error"
         result = worker.scan(script, tmp_path, timeout_seconds=5)
-        assert result.diagnostics[0].witness == "abc"
+        assert result.status.value == "checked"
+        assert result.diagnostics == ()
+        assert len(result.model_coverage) == 2

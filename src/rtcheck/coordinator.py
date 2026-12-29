@@ -23,6 +23,7 @@ from rtcheck.limits import (
     MAX_PROTOCOL_LINE_BYTES,
     MAX_STDERR_CAPTURE_BYTES,
     MAX_STDERR_LINE_BYTES,
+    MAX_MODEL_COVERAGE_RECORDS_PER_FILE,
 )
 from rtcheck.protocol import PROTOCOL_VERSION
 from rtcheck.result import (
@@ -31,6 +32,8 @@ from rtcheck.result import (
     FileFailure,
     FileStatus,
     RunError,
+    CommandModelCoverage,
+    ParsedOptionShape,
     ScanPlan,
     ScanReport,
     ScanResult,
@@ -612,8 +615,30 @@ class WorkerClient:
 
 def _deserialize_result(data: dict[str, Any]) -> ScanResult:
     try:
+        model_coverage_data = data.get("model_coverage", [])
+        model_coverage_omitted = data.get("model_coverage_omitted", 0)
+        if (
+            not isinstance(model_coverage_data, list)
+            or len(model_coverage_data) > MAX_MODEL_COVERAGE_RECORDS_PER_FILE
+            or type(model_coverage_omitted) is not int
+            or model_coverage_omitted < 0
+        ):
+            raise TypeError("model coverage exceeds its protocol bounds")
         diagnostics = tuple(EngineDiagnostic(**item) for item in data["diagnostics"])
         events = tuple(CoverageEvent(**item) for item in data["coverage_events"])
+        model_coverage = tuple(
+            CommandModelCoverage(
+                **{
+                    **item,
+                    "parsed_options": tuple(
+                        ParsedOptionShape(**option)
+                        for option in item.get("parsed_options", ())
+                    ),
+                    "operand_shapes": tuple(item.get("operand_shapes", ())),
+                }
+            )
+            for item in data.get("model_coverage", ())
+        )
         failure_data = data["failure"]
         failure = FileFailure(**failure_data) if failure_data is not None else None
         return ScanResult(
@@ -623,6 +648,8 @@ def _deserialize_result(data: dict[str, Any]) -> ScanResult:
             pipelines_checked=data["pipelines_checked"],
             diagnostics=diagnostics,
             coverage_events=events,
+            model_coverage=model_coverage,
+            model_coverage_omitted=model_coverage_omitted,
             failure=failure,
             environment_dependent=data["environment_dependent"],
         )

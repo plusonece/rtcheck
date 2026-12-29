@@ -85,6 +85,8 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
                 "pipelines_checked": result.pipelines_checked,
                 "diagnostics": [asdict(item) for item in result.diagnostics],
                 "coverage_events": [asdict(item) for item in result.coverage_events],
+                "model_coverage": [asdict(item) for item in result.model_coverage],
+                "model_coverage_omitted": result.model_coverage_omitted,
                 "failure": asdict(result.failure) if result.failure else None,
             })
         actual = StreamType.from_pattern("a\\tb")
@@ -122,11 +124,19 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
     assert mixed["pipelines_checked"] == 1
 
     mismatch = results["mismatch.sh"]
-    assert mismatch["status"] == "checked"
-    assert mismatch["diagnostics"][0]["kind"] == "input_mismatch"
-    assert mismatch["diagnostics"][0]["command"] == "cat"
-    assert mismatch["diagnostics"][0]["line"] == 1
-    assert mismatch["diagnostics"][0]["witness"] == "abc"
+    assert mismatch["status"] == "partial"
+    assert mismatch["diagnostics"] == []
+    assert mismatch["model_coverage"][0]["command"] == "echo"
+    assert mismatch["model_coverage"][0]["invocation_supported"] is True
+    assert mismatch["model_coverage"][1]["command"] == "cat"
+    assert mismatch["model_coverage"][1]["model_present"] is True
+    assert mismatch["model_coverage"][1]["invocation_supported"] is False
+    assert mismatch["model_coverage"][1]["precision"] == "unverified"
+    assert any(
+        event["kind"] == "unmodeled_command"
+        and event["reason"] == "no_verified_invocation"
+        for event in mismatch["coverage_events"]
+    )
 
     compound = results["compound.sh"]
     assert compound["status"] == "partial"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,19 @@ def render_text(report: ScanReport, config: EffectiveConfig, exit_code: int) -> 
         f"RTCheck scanned {summary['selected']} file(s); "
         f"{summary['pipelines_checked']} pipeline(s) fully checked."
     ]
+    model_summary = summary["model_coverage"]
+    lines.append(
+        "Command models: "
+        f"{model_summary['models_present']} present; "
+        f"{model_summary['invocations_supported']} invocation shape(s) verified; "
+        f"{model_summary['exact']} exact, "
+        f"{model_summary['approximate']} approximate, "
+        f"{model_summary['unverified']} unverified."
+    )
+    if model_summary["omitted"]:
+        lines.append(
+            f"Command model detail omitted for {model_summary['omitted']} invocation(s)."
+        )
     for result in report.files:
         for diagnostic, rule_id, severity in visible_diagnostics(
             result.diagnostics, config
@@ -36,7 +50,19 @@ def render_text(report: ScanReport, config: EffectiveConfig, exit_code: int) -> 
             if event.line is not None:
                 location += f":{event.line}"
             message = event.message or event.kind
-            lines.append(f"{location}: partial analysis ({event.kind}): {message}")
+            category = (
+                "model approximation"
+                if event.kind == "model_approximation"
+                else "partial analysis"
+            )
+            count = (
+                f" ({event.occurrences} occurrences)"
+                if event.occurrences > 1
+                else ""
+            )
+            lines.append(
+                f"{location}: {category} ({event.kind}){count}: {message}"
+            )
         if result.failure is not None:
             lines.append(
                 f"{result.path}: failed ({result.failure.code}): "
@@ -91,9 +117,21 @@ def render_json(
                         "line": event.line,
                         "command": event.command,
                         "message": event.message,
+                        "reason": event.reason,
+                        "occurrences": event.occurrences,
                     }
                     for event in result.coverage_events
                 ],
+                "model_coverage": [
+                    {
+                        **asdict(item),
+                        "parsed_options": [
+                            asdict(option) for option in item.parsed_options
+                        ],
+                    }
+                    for item in result.model_coverage
+                ],
+                "model_coverage_omitted": result.model_coverage_omitted,
                 "failure": (
                     {
                         "code": result.failure.code,
@@ -157,8 +195,26 @@ def render_config_error_json(message: str, exit_code: int = 2) -> str:
     return json.dumps(output, ensure_ascii=False, separators=(",", ":")) + "\n"
 
 
-def _summary(report: ScanReport) -> dict[str, int]:
+def _summary(report: ScanReport) -> dict[str, object]:
     counts = Counter(result.status.value for result in report.files)
+    model_coverage_counts = Counter()
+    for result in report.files:
+        model_coverage_counts["records"] += len(result.model_coverage)
+        model_coverage_counts["omitted"] += result.model_coverage_omitted
+        for item in result.model_coverage:
+            model_coverage_counts["models_present"] += item.model_present
+            model_coverage_counts["invocations_supported"] += (
+                item.invocation_supported
+            )
+            model_coverage_counts[item.precision] += 1
+            model_coverage_counts["generic_fallbacks"] += (
+                item.model_source == "generic_fallback"
+                or item.resolution == "generic_fallback"
+            )
+    coverage_events: Counter[str] = Counter()
+    for result in report.files:
+        for event in result.coverage_events:
+            coverage_events[event.kind] += event.occurrences
     return {
         "selected": len(report.files),
         "excluded": report.excluded_count,
@@ -172,4 +228,17 @@ def _summary(report: ScanReport) -> dict[str, int]:
         "pipelines_checked": sum(
             result.pipelines_checked or 0 for result in report.files
         ),
+        "coverage_event_counts": dict(sorted(coverage_events.items())),
+        "model_coverage": {
+            "records": model_coverage_counts["records"],
+            "omitted": model_coverage_counts["omitted"],
+            "models_present": model_coverage_counts["models_present"],
+            "invocations_supported": model_coverage_counts[
+                "invocations_supported"
+            ],
+            "exact": model_coverage_counts["exact"],
+            "approximate": model_coverage_counts["approximate"],
+            "unverified": model_coverage_counts["unverified"],
+            "generic_fallbacks": model_coverage_counts["generic_fallbacks"],
+        },
     }

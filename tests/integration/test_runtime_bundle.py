@@ -82,7 +82,10 @@ from rtcheck.build_info import read_runtime_manifest
 workspace = scratch / "workspace"
 workspace.mkdir()
 script = workspace / "deploy.sh"
-script.write_text("echo abc | cat\\n", encoding="utf-8")
+script.write_text(
+    '# @assert_output "echo abc" : "def"\\necho abc | echo done\\n',
+    encoding="utf-8",
+)
 adapter = RTAdapter(temporary_directory=Path(engine_environment["TMPDIR"]))
 result = adapter.analyze_file(script, workspace)
 manifest = read_runtime_manifest()

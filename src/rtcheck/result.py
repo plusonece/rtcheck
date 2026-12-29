@@ -34,6 +34,35 @@ class CoverageEvent:
     line: int | None = None
     command: str | None = None
     message: str | None = None
+    reason: str | None = None
+    occurrences: int = 1
+
+
+@dataclass(frozen=True)
+class ParsedOptionShape:
+    name: str
+    has_argument: bool
+    argument_shape: str | None = None
+
+
+@dataclass(frozen=True)
+class CommandModelCoverage:
+    command_index: int
+    command: str
+    line: int | None
+    model_key: str
+    model_source: str
+    model_present: bool
+    invocation_supported: bool
+    resolution: str
+    precision: str
+    invocation_reason: str | None = None
+    target_semantics: str | None = None
+    invocation_rule: str | None = None
+    precision_basis: str | None = None
+    parsed_options: tuple[ParsedOptionShape, ...] = ()
+    operand_shapes: tuple[str, ...] = ()
+    fallback_exception: str | None = None
 
 
 @dataclass(frozen=True)
@@ -58,6 +87,8 @@ class ScanResult:
     coverage_events: tuple[CoverageEvent, ...] = ()
     failure: FileFailure | None = None
     environment_dependent: bool = False
+    model_coverage: tuple[CommandModelCoverage, ...] = ()
+    model_coverage_omitted: int = 0
 
 
 @dataclass(frozen=True)

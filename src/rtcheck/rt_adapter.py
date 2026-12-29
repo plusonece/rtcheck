@@ -2,21 +2,47 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 import tempfile
 from collections.abc import Sequence
+from contextlib import contextmanager
+from dataclasses import replace
+from importlib.resources import files
 from pathlib import Path
+from threading import RLock
+from typing import Iterator
 
 from rtcheck.result import (
+    CommandModelCoverage,
     CoverageEvent,
     EngineDiagnostic,
     FileFailure,
     FileStatus,
+    ParsedOptionShape,
     ScanPlan,
     ScanReport,
     ScanResult,
 )
+from rtcheck.limits import (
+    MAX_MODEL_COVERAGE_RECORDS_PER_FILE,
+    MAX_SOURCE_BYTES,
+)
+from rtcheck.model_support import (
+    COMMAND_MODEL_SUPPORT,
+    match_invocation,
+    option_shapes,
+    operand_shape,
+)
 from rtcheck.rt_isolation import install_default_guards
-from rtcheck.limits import MAX_SOURCE_BYTES
+
+
+_MODEL_RESOLUTION_LOCK = RLock()
+_AGGREGATED_MODEL_EVENT_KINDS = {
+    "unmodeled_command",
+    "model_resolution_fallback",
+    "model_approximation",
+}
 
 
 class RTAdapter:
@@ -25,6 +51,7 @@ class RTAdapter:
     def __init__(self, temporary_directory: Path | None = None) -> None:
         self._temporary_directory = temporary_directory
         self._blocked_concretizations: list[tuple[str, Path]] = []
+        self._model_source_hashes: dict[tuple[str, str], str] = {}
         install_default_guards(self._record_blocked_concretization)
         self._install_raw_witness_patch()
 
@@ -83,21 +110,65 @@ class RTAdapter:
         checked_count = 0
         diagnostics: list[EngineDiagnostic] = []
         coverage_events = self._concretization_events(source_text)
+        model_coverage: list[CommandModelCoverage] = []
+        model_coverage_omitted = 0
+        model_event_positions: dict[
+            tuple[str, str | None, str | None, str | None], int
+        ] = {}
         first_failure: FileFailure | None = None
 
+        def add_pipeline_event(event: CoverageEvent) -> None:
+            if event.kind not in _AGGREGATED_MODEL_EVENT_KINDS:
+                coverage_events.append(event)
+                return
+            key = (event.kind, event.command, event.reason, event.message)
+            position = model_event_positions.get(key)
+            if position is None:
+                model_event_positions[key] = len(coverage_events)
+                coverage_events.append(event)
+                return
+            coverage_events[position] = replace(
+                coverage_events[position],
+                occurrences=coverage_events[position].occurrences + event.occurrences,
+            )
+
         for pipeline in pipelines:
-            pipeline_diagnostics, pipeline_events, checked, failure = (
+            (
+                pipeline_diagnostics,
+                pipeline_events,
+                pipeline_models,
+                checked,
+                failure,
+            ) = (
                 self._check_pipeline(pipeline)
             )
             diagnostics.extend(pipeline_diagnostics)
-            coverage_events.extend(pipeline_events)
+            for event in pipeline_events:
+                add_pipeline_event(event)
+            available = MAX_MODEL_COVERAGE_RECORDS_PER_FILE - len(model_coverage)
+            if available > 0:
+                model_coverage.extend(pipeline_models[:available])
+            model_coverage_omitted += max(0, len(pipeline_models) - available)
             checked_count += int(checked)
             if first_failure is None and failure is not None:
                 first_failure = failure
 
+        if model_coverage_omitted:
+            coverage_events.append(
+                CoverageEvent(
+                    kind="model_coverage_truncated",
+                    message=(
+                        "per-command model coverage exceeded the "
+                        f"{MAX_MODEL_COVERAGE_RECORDS_PER_FILE}-record limit"
+                    ),
+                    reason="record_limit",
+                    occurrences=model_coverage_omitted,
+                )
+            )
+
         if first_failure is not None:
             status = FileStatus.FAILED
-        elif coverage_events:
+        elif any(event.kind != "model_approximation" for event in coverage_events):
             status = FileStatus.PARTIAL
         elif pipeline_count == 0:
             status = FileStatus.NO_PIPELINE
@@ -111,6 +182,8 @@ class RTAdapter:
             pipelines_checked=checked_count,
             diagnostics=tuple(diagnostics),
             coverage_events=tuple(coverage_events),
+            model_coverage=tuple(model_coverage),
+            model_coverage_omitted=model_coverage_omitted,
             failure=first_failure,
         )
 
@@ -125,6 +198,7 @@ class RTAdapter:
     ) -> tuple[
         list[EngineDiagnostic],
         list[CoverageEvent],
+        list[CommandModelCoverage],
         bool,
         FileFailure | None,
     ]:
@@ -201,27 +275,86 @@ class RTAdapter:
                     )
                 )
 
-        for index, (invocation, _) in enumerate(pipeline.commands):
-            if invocation.cmd_name == "unknown":
+        try:
+            model_records, model_resource_error = self._command_model_records(
+                pipeline.commands,
+                command_nodes,
+            )
+        except Exception as error:
+            return (
+                [],
+                events,
+                [],
+                False,
+                FileFailure(
+                    code="model_registry_error",
+                    message=(
+                        "RT command model registry failed "
+                        f"({type(error).__name__})"
+                    ),
+                ),
+            )
+
+        for record in model_records:
+            if record.resolution == "model_resource_error":
+                model_resource_error = True
+                continue
+            if not record.model_present:
                 events.append(
                     CoverageEvent(
                         kind="unmodeled_command",
-                        line=self._line_for_command(command_nodes, index),
-                        command="unknown",
-                        message="RT could not parse this command invocation",
+                        line=record.line,
+                        command=record.command,
+                        message=(
+                            "no bundled command model is available; RT would use "
+                            "its generic fallback"
+                        ),
+                        reason="model_missing",
                     )
                 )
+            elif not record.invocation_supported:
+                events.append(
+                    CoverageEvent(
+                        kind="unmodeled_command",
+                        line=record.line,
+                        command=record.command,
+                        message=(
+                            "this parsed invocation shape is outside the reviewed "
+                            "command-model support table"
+                        ),
+                        reason=record.invocation_reason,
+                    )
+                )
+
+        if model_resource_error:
+            return (
+                [],
+                events,
+                model_records,
+                False,
+                FileFailure(
+                    code="model_resource_error",
+                    message=(
+                        "an expected bundled RT command model could not be loaded"
+                    ),
+                ),
+            )
 
         has_concretization = any(
             annotation.kind == EnvAnnotationKind.CONCRETIZE
             for annotations in pipeline.env.values()
             for annotation in annotations
         )
-        if events:
-            return [], events, False, None
+        if any(event.kind != "model_approximation" for event in events):
+            return [], events, model_records, False, None
 
+        fallback_exceptions: dict[int, str] = {}
         try:
-            errors = list(type_check(pipeline, heuristics=()))
+            with self._track_model_resolver_fallbacks(
+                [invocation for invocation, _ in pipeline.commands],
+                fallback_exceptions,
+            ):
+                errors = list(type_check(pipeline, heuristics=()))
             diagnostics = [
                 self._map_diagnostic(error, command_nodes, command_names)
                 for error in errors
@@ -238,12 +371,253 @@ class RTAdapter:
         except Exception as error:
             return (
                 [],
-                [],
+                events,
+                model_records,
                 False,
                 FileFailure(code="engine_error", message=str(error)),
             )
 
-        return diagnostics, [], not has_concretization, None
+        resolution_fallback = False
+        for index, (invocation, _) in enumerate(pipeline.commands):
+            exception_name = fallback_exceptions.get(id(invocation))
+            if exception_name is None:
+                model_records[index] = replace(
+                    model_records[index],
+                    resolution="resolved",
+                )
+                if model_records[index].precision == "approximate":
+                    events.append(
+                        CoverageEvent(
+                            kind="model_approximation",
+                            line=model_records[index].line,
+                            command=model_records[index].command,
+                            message=(
+                                "the verified invocation uses an "
+                                "over-approximate model"
+                            ),
+                            reason="approximate_model",
+                        )
+                    )
+                continue
+            resolution_fallback = True
+            model_records[index] = replace(
+                model_records[index],
+                resolution="generic_fallback",
+                precision="unverified",
+                precision_basis=None,
+                fallback_exception=exception_name,
+            )
+            events.append(
+                CoverageEvent(
+                    kind="model_resolution_fallback",
+                    line=model_records[index].line,
+                    command=model_records[index].command,
+                    message=(
+                        "the bundled resolver raised an exception and RT used its "
+                        "generic fallback"
+                    ),
+                    reason="resolver_exception",
+                )
+            )
+
+        return (
+            diagnostics,
+            events,
+            model_records,
+            not has_concretization and not resolution_fallback,
+            None,
+        )
+
+    def _command_model_records(
+        self,
+        commands: Sequence[tuple[object, object]],
+        command_nodes: Sequence[object],
+    ) -> tuple[list[CommandModelCoverage], bool]:
+        from rt.regular_types.database import registry
+
+        registry._populate_cache()
+        records: list[CommandModelCoverage] = []
+        model_resource_error = False
+        for index, (invocation, _) in enumerate(commands):
+            model_key = registry._cache_key(invocation)
+            resolver = registry._cache.get(model_key)
+            source = self._resolver_source(model_key, resolver)
+            spec = COMMAND_MODEL_SUPPORT.get(model_key)
+            options = option_shapes(invocation)
+            operands = tuple(operand.name for operand in invocation.operand_list)
+            variant, reason = match_invocation(model_key, options, operands)
+
+            if resolver is None and (
+                spec is not None or source.endswith("_unloaded")
+            ):
+                model_resource_error = True
+                resolution = "model_resource_error"
+                reason = "model_resource_error"
+            else:
+                resolution = "not_run"
+
+            source_matches_catalog = spec is None or source == spec.source
+            model_hash_matches_catalog = True
+            if spec is not None and source_matches_catalog and resolver is not None:
+                try:
+                    model_hash_matches_catalog = (
+                        self._model_source_digest(model_key, spec.source)
+                        == spec.source_sha256
+                    )
+                except OSError:
+                    model_hash_matches_catalog = False
+                if not model_hash_matches_catalog:
+                    model_resource_error = True
+                    resolution = "model_resource_error"
+            invocation_supported = bool(
+                resolver is not None
+                and variant is not None
+                and source_matches_catalog
+                and model_hash_matches_catalog
+            )
+            if resolver is not None and not source_matches_catalog:
+                reason = "model_source_unverified"
+            elif not model_hash_matches_catalog:
+                reason = "model_resource_error"
+
+            target_semantics = None
+            invocation_rule = None
+            precision_basis = None
+            precision = "unverified"
+            if spec is not None:
+                target_semantics = (
+                    variant.target_semantics
+                    if variant is not None
+                    else spec.target_semantics
+                )
+                invocation_rule = (
+                    variant.invocation_rule
+                    if variant is not None
+                    else spec.invocation_rule
+                )
+                precision_basis = (
+                    variant.precision_basis
+                    if variant is not None
+                    else spec.precision_basis
+                )
+            if invocation_supported and variant is not None:
+                precision = variant.precision
+
+            command = invocation.cmd_name
+            safe_command = command if len(command) <= 128 else "<long-command>"
+            safe_key = model_key if len(model_key) <= 128 else "<long-model-key>"
+            records.append(
+                CommandModelCoverage(
+                    command_index=index,
+                    command=safe_command,
+                    line=self._line_for_command(command_nodes, index),
+                    model_key=safe_key,
+                    model_source=source,
+                    model_present=resolver is not None,
+                    invocation_supported=invocation_supported,
+                    resolution=resolution,
+                    precision=precision,
+                    target_semantics=target_semantics,
+                    invocation_rule=invocation_rule,
+                    precision_basis=precision_basis,
+                    invocation_reason=None if invocation_supported else reason,
+                    parsed_options=options,
+                    operand_shapes=tuple(
+                        operand_shape(operand) for operand in operands
+                    ),
+                )
+            )
+        return records, model_resource_error
+
+    @staticmethod
+    def _resolver_source(model_key: str, resolver: object | None) -> str:
+        if resolver is not None:
+            module = type(resolver).__module__
+            if module.startswith("rt.regular_types.database.extended."):
+                return "rt_extended_python"
+            if (
+                module == "rt.regular_types.database.resolver"
+                and RTAdapter._model_resource_exists("basic", model_key, ".yaml")
+            ):
+                return "rt_basic_yaml"
+            return "runtime_override"
+        if RTAdapter._model_resource_exists("basic", model_key, ".yaml"):
+            return "rt_basic_yaml_unloaded"
+        if RTAdapter._model_resource_exists("extended", model_key, ".py"):
+            return "rt_extended_python_unloaded"
+        return "generic_fallback"
+
+    @staticmethod
+    def _model_resource_exists(package: str, model_key: str, suffix: str) -> bool:
+        if not re.fullmatch(r"[A-Za-z0-9_.+\-\[\]]{1,128}", model_key):
+            return False
+        if package == "extended" and model_key.startswith("_"):
+            return False
+        resource_package = f"rt.regular_types.database.{package}"
+        return files(resource_package).joinpath(f"{model_key}{suffix}").is_file()
+
+    def _model_source_digest(self, model_key: str, source: str) -> str:
+        cache_key = (source, model_key)
+        digest = self._model_source_hashes.get(cache_key)
+        if digest is not None:
+            return digest
+        if source == "rt_basic_yaml":
+            package, suffix = "basic", ".yaml"
+        elif source == "rt_extended_python":
+            package, suffix = "extended", ".py"
+        else:
+            raise ValueError("unsupported RT model source")
+        resource = files(f"rt.regular_types.database.{package}").joinpath(
+            f"{model_key}{suffix}"
+        )
+        digest = hashlib.sha256(resource.read_bytes()).hexdigest()
+        self._model_source_hashes[cache_key] = digest
+        return digest
+
+    @staticmethod
+    @contextmanager
+    def _track_model_resolver_fallbacks(
+        invocations: Sequence[object],
+        fallback_exceptions: dict[int, str],
+    ) -> Iterator[None]:
+        from rt.regular_types.database import registry
+
+        with _MODEL_RESOLUTION_LOCK:
+            patched: dict[int, tuple[object, object]] = {}
+            try:
+                for invocation in invocations:
+                    resolver = registry._cache.get(registry._cache_key(invocation))
+                    if resolver is None or id(resolver) in patched:
+                        continue
+                    original_resolve = resolver.resolve
+
+                    def tracked_resolve(
+                        current_invocation: object,
+                        annotations: object,
+                        env: object,
+                        heuristic_rules: object = None,
+                        *,
+                        original: object = original_resolve,
+                    ) -> object:
+                        try:
+                            return original(  # type: ignore[operator]
+                                current_invocation,
+                                annotations,
+                                env,
+                                heuristic_rules,
+                            )
+                        except Exception as error:
+                            fallback_exceptions[id(current_invocation)] = type(
+                                error
+                            ).__name__
+                            raise
+
+                    resolver.resolve = tracked_resolve
+                    patched[id(resolver)] = (resolver, original_resolve)
+                yield
+            finally:
+                for resolver, original_resolve in patched.values():
+                    resolver.resolve = original_resolve
 
     def _map_diagnostic(
         self,

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import hashlib
+import json
 from importlib import metadata
 from importlib.resources import files
 from typing import Any
@@ -13,7 +13,9 @@ from rtcheck.limits import (
     MAX_SOURCE_BYTES,
     MAX_STDERR_CAPTURE_BYTES,
     MAX_STDERR_LINE_BYTES,
+    MAX_MODEL_COVERAGE_RECORDS_PER_FILE,
 )
+from rtcheck.model_support import MODEL_CATALOG_REVISION, MODEL_CATALOG_SHA256
 
 
 def read_runtime_manifest() -> dict[str, Any]:
@@ -23,7 +25,7 @@ def read_runtime_manifest() -> dict[str, Any]:
 
     if not isinstance(manifest, dict):
         raise ValueError("RTCheck runtime manifest must be a JSON object")
-    if manifest.get("schema_version") != 1:
+    if manifest.get("schema_version") != 2:
         raise ValueError("unsupported RTCheck runtime manifest version")
 
     rt = manifest.get("rt")
@@ -32,6 +34,8 @@ def read_runtime_manifest() -> dict[str, Any]:
     resources = manifest.get("resources")
     packaging = manifest.get("packaging")
     limits = manifest.get("limits")
+    catalog_revision = manifest.get("command_model_catalog_revision")
+    catalog_sha256 = manifest.get("command_model_catalog_sha256")
     if not all(
         isinstance(section, dict)
         for section in (rt, profile, runtime, resources, packaging, limits)
@@ -41,6 +45,12 @@ def read_runtime_manifest() -> dict[str, Any]:
         raise ValueError("RTCheck runtime manifest is missing RT identity")
     if not profile.get("id") or not runtime.get("java_minimum"):
         raise ValueError("RTCheck runtime manifest is missing runtime requirements")
+    if type(catalog_revision) is not int or catalog_revision <= 0:
+        raise ValueError("RTCheck runtime manifest has an invalid model catalog revision")
+    if catalog_revision != MODEL_CATALOG_REVISION:
+        raise ValueError("runtime manifest and command-model catalog revisions differ")
+    if catalog_sha256 != MODEL_CATALOG_SHA256:
+        raise ValueError("runtime manifest and command-model catalog hashes differ")
     heap_limit = runtime.get("java_heap_max_mb")
     if type(heap_limit) is not int or heap_limit <= 0:
         raise ValueError("RTCheck runtime manifest has an invalid JVM heap limit")
@@ -85,6 +95,7 @@ def read_runtime_manifest() -> dict[str, Any]:
         "protocol_line_bytes": MAX_PROTOCOL_LINE_BYTES,
         "stderr_line_bytes": MAX_STDERR_LINE_BYTES,
         "stderr_capture_bytes": MAX_STDERR_CAPTURE_BYTES,
+        "model_coverage_records_per_file": MAX_MODEL_COVERAGE_RECORDS_PER_FILE,
     }:
         raise ValueError("runtime manifest and worker resource limits do not match")
 
@@ -102,6 +113,10 @@ def calculate_engine_build_id(manifest: dict[str, Any] | None = None) -> str:
         "shasta_version": manifest["rt"]["shasta"]["version"],
         "shasta_revision": manifest["rt"]["shasta"]["revision"],
         "model_profile": manifest["model_profile"]["id"],
+        "command_model_catalog_revision": manifest[
+            "command_model_catalog_revision"
+        ],
+        "command_model_catalog_sha256": manifest["command_model_catalog_sha256"],
         "java_minimum": manifest["runtime"]["java_minimum"],
         "java_heap_max_mb": manifest["runtime"]["java_heap_max_mb"],
         "java_exit_on_out_of_memory": manifest["runtime"][

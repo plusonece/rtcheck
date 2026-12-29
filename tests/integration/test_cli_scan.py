@@ -26,7 +26,10 @@ def run_cli(directory: Path, *arguments: str) -> subprocess.CompletedProcess[str
 
 def test_cli_scans_one_real_file_and_emits_one_json_report(tmp_path: Path) -> None:
     script = tmp_path / "deploy.sh"
-    script.write_text("echo abc | cat\n", encoding="utf-8")
+    script.write_text(
+        '# @assert_output "echo abc" : "def"\necho abc | echo done\n',
+        encoding="utf-8",
+    )
 
     completed = run_cli(tmp_path, "--format", "json", "deploy.sh")
 
@@ -36,22 +39,82 @@ def test_cli_scans_one_real_file_and_emits_one_json_report(tmp_path: Path) -> No
     assert report["schema_version"] == 0
     assert report["summary"]["selected"] == 1
     assert report["summary"]["checked"] == 1
+    assert report["summary"]["model_coverage"]["records"] == 2
+    assert report["summary"]["model_coverage"]["invocations_supported"] == 2
+    assert report["summary"]["coverage_event_counts"] == {}
     diagnostic = report["files"][0]["diagnostics"][0]
-    assert diagnostic["rule_id"] == "RTC001"
+    assert diagnostic["rule_id"] == "RTC002"
     assert diagnostic["severity"] == "warning"
     assert diagnostic["witness"] == "abc"
     assert report["exit_code"] == 0
 
     text = run_cli(tmp_path, "deploy.sh")
     assert text.returncode == 0
-    assert "deploy.sh:1" in text.stdout
+    assert "deploy.sh:2" in text.stdout
     assert "counterexample: 'abc'" in text.stdout
+    assert "2 invocation shape(s) verified" in text.stdout
+
+
+def test_cli_reports_present_but_unverified_command_models(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "deploy.sh").write_text("echo abc | cat\n", encoding="utf-8")
+
+    completed = run_cli(tmp_path, "--format", "json", "deploy.sh")
+
+    assert completed.returncode == 0
+    report = json.loads(completed.stdout)
+    file_result = report["files"][0]
+    assert file_result["status"] == "partial"
+    assert file_result["pipelines_checked"] == 0
+    assert file_result["model_coverage"][1]["model_present"] is True
+    assert file_result["model_coverage"][1]["invocation_supported"] is False
+    assert report["summary"]["coverage_event_counts"] == {"unmodeled_command": 1}
+    assert report["summary"]["model_coverage"] == {
+        "records": 2,
+        "omitted": 0,
+        "models_present": 2,
+        "invocations_supported": 1,
+        "exact": 1,
+        "approximate": 0,
+        "unverified": 1,
+        "generic_fallbacks": 0,
+    }
+
+
+def test_cli_keeps_approximation_as_checked_coverage(tmp_path: Path) -> None:
+    (tmp_path / "deploy.sh").write_text(
+        'echo "$VALUE" | echo "$OTHER"\n',
+        encoding="utf-8",
+    )
+
+    completed = run_cli(
+        tmp_path,
+        "--format",
+        "json",
+        "--fail-on-incomplete",
+        "deploy.sh",
+    )
+
+    assert completed.returncode == 0
+    report = json.loads(completed.stdout)
+    file_result = report["files"][0]
+    assert file_result["status"] == "checked"
+    assert file_result["pipelines_checked"] == 1
+    assert file_result["coverage_events"][0]["kind"] == "model_approximation"
+    assert file_result["coverage_events"][0]["occurrences"] == 2
+    assert report["summary"]["coverage_event_counts"] == {
+        "model_approximation": 2
+    }
 
 
 def test_cli_applies_thresholds_and_rule_overrides(tmp_path: Path) -> None:
-    (tmp_path / "deploy.sh").write_text("echo abc | cat\n", encoding="utf-8")
+    (tmp_path / "deploy.sh").write_text(
+        '# @assert_output "echo abc" : "def"\necho abc | echo done\n',
+        encoding="utf-8",
+    )
     (tmp_path / "rtcheck.toml").write_text(
-        '[rules]\nRTC001 = "off"\n',
+        '[rules]\nRTC002 = "off"\n',
         encoding="utf-8",
     )
 
