@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 from rtcheck.config import EffectiveConfig
@@ -62,6 +63,39 @@ def test_rule_off_removes_diagnostic_and_does_not_override_coverage_events() -> 
 
     assert exit_code == 0
     assert visible_diagnostics(updated.files[0].diagnostics, config) == ()
+
+
+def test_verified_contract_blocks_by_default_and_explicit_rule_level_wins() -> None:
+    contract = replace(
+        mismatch(),
+        evidence="contract",
+        evidence_limits=(),
+        model_basis="modeled",
+    )
+    report = ScanReport(
+        files=(
+            ScanResult(
+                path="deploy.sh",
+                status=FileStatus.CHECKED,
+                pipelines_found=1,
+                pipelines_checked=1,
+                diagnostics=(contract,),
+            ),
+        )
+    )
+
+    default_report, default_exit = apply_policy(report, EffectiveConfig())
+    warning_report, warning_exit = apply_policy(
+        report,
+        EffectiveConfig(fail_on="error", rules=(("RTC001", "warning"),)),
+    )
+
+    assert default_exit == 1
+    assert visible_diagnostics(
+        default_report.files[0].diagnostics, EffectiveConfig()
+    )[0][2] == "error"
+    assert warning_exit == 0
+    assert warning_report.files[0].diagnostics[0].evidence == "contract"
 
 
 def test_failure_and_coverage_requirements_override_diagnostic_threshold() -> None:

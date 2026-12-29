@@ -27,7 +27,15 @@ def diagnostic_severity(
     rule_id = diagnostic_rule_id(diagnostic)
     if rule_id is None:
         return "warning"
-    return config.rules_dict().get(rule_id, "warning")
+    default = (
+        "error"
+        if rule_id == "RTC001"
+        and diagnostic.evidence == "contract"
+        and diagnostic.model_basis == "modeled"
+        and not diagnostic.evidence_limits
+        else "warning"
+    )
+    return config.rules_dict().get(rule_id, default)
 
 
 def apply_policy(
