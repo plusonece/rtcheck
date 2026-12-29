@@ -256,7 +256,7 @@ def test_model_provenance_distinguishes_coverage_and_redacts_operand_values(
     missing = results["missing.sh"]["model_coverage"][0]
     assert missing["model_present"] is False
     assert missing["model_source"] == "generic_fallback"
-    assert missing["resolution"] == "not_run"
+    assert missing["resolution"] == "generic_fallback"
     assert missing["invocation_reason"] == "model_missing"
 
     fallback = results["fallback.sh"]
@@ -284,3 +284,90 @@ def test_model_provenance_distinguishes_coverage_and_redacts_operand_values(
         item["invocation_reason"] == "model_resource_error"
         for item in tampered["model_coverage"]
     )
+
+
+def test_contract_evidence_follows_pipeline_specific_input_dependencies(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "evidence.sh").write_text(
+        "echo safe | strict\n"
+        "tail -n 1 | strict\n",
+        encoding="utf-8",
+    )
+    runner = textwrap.dedent(
+        """
+        import json
+        import sys
+        from dataclasses import asdict, replace
+        from pathlib import Path
+
+        from rtcheck.rt_adapter import RTAdapter
+
+        root = Path(sys.argv[1])
+        adapter = RTAdapter()
+        from rt.regular_types.database import registry
+        from rt.regular_types.database.resolver import RuleResolver
+
+        registry._populate_cache()
+        registry._cache["strict"] = RuleResolver(
+            input_type="required", output_type=".*"
+        )
+        original_records = adapter._command_model_records
+
+        def reviewed_records(commands, command_nodes):
+            records, resource_error = original_records(commands, command_nodes)
+            records = [
+                replace(
+                    record,
+                    model_source="rt_basic_yaml",
+                    invocation_supported=True,
+                    precision="exact",
+                    target_semantics="controlled exact test contract",
+                    invocation_rule="one supported fixture command",
+                    precision_basis="the fixture accepts only the literal required",
+                    invocation_reason=None,
+                )
+                if record.command == "strict"
+                else record
+                for record in records
+            ]
+            return records, resource_error
+
+        adapter._command_model_records = reviewed_records
+        result = adapter.analyze_file(root / "evidence.sh", root)
+        print(json.dumps({
+            "status": result.status.value,
+            "pipelines_checked": result.pipelines_checked,
+            "diagnostics": [asdict(item) for item in result.diagnostics],
+        }))
+        """
+    )
+    environment = create_engine_environment(tmp_path / "worker", _java_home())
+    completed = subprocess.run(
+        [sys.executable, "-c", runner, str(tmp_path)],
+        capture_output=True,
+        check=False,
+        env=environment,
+        text=True,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    result = json.loads(completed.stdout)
+    assert result["status"] == "partial"
+    assert result["pipelines_checked"] == 1
+    assert len(result["diagnostics"]) == 2
+
+    constant_output_mismatch, unknown_input_mismatch = result["diagnostics"]
+    assert constant_output_mismatch["evidence"] == "contract"
+    assert constant_output_mismatch["model_basis"] == "modeled"
+    assert constant_output_mismatch["evidence_limits"] == []
+    assert constant_output_mismatch["producer"] == "echo"
+    assert constant_output_mismatch["consumer"] == "strict"
+    assert constant_output_mismatch["witness"] == "safe"
+
+    assert unknown_input_mismatch["evidence"] == "potential"
+    assert unknown_input_mismatch["evidence_limits"] == [
+        "unknown_input",
+        "unverified_model",
+    ]
+    assert unknown_input_mismatch["producer"] == "tail"

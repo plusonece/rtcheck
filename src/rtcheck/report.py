@@ -42,7 +42,14 @@ def render_text(report: ScanReport, config: EffectiveConfig, exit_code: int) -> 
             if diagnostic.line is not None:
                 location += f":{diagnostic.line}"
             rule = f" {rule_id}" if rule_id else ""
-            lines.append(f"{location}: {severity}{rule}: {diagnostic.message}")
+            evidence = f" [{diagnostic.evidence}]"
+            if diagnostic.evidence_limits:
+                evidence += (
+                    " limits=" + ",".join(diagnostic.evidence_limits)
+                )
+            lines.append(
+                f"{location}: {severity}{rule}{evidence}: {diagnostic.message}"
+            )
             if diagnostic.witness is not None:
                 lines.append(f"  counterexample: {diagnostic.witness!r}")
         for event in result.coverage_events:
@@ -96,6 +103,11 @@ def render_json(
                     "severity": severity,
                     "command": diagnostic.command,
                     "command_index": diagnostic.command_index,
+                    "model_basis": diagnostic.model_basis,
+                    "evidence": diagnostic.evidence,
+                    "evidence_limits": list(diagnostic.evidence_limits),
+                    "producer": diagnostic.producer,
+                    "consumer": diagnostic.consumer,
                     "line": diagnostic.line,
                     "column": None,
                     "message": diagnostic.message,

@@ -29,6 +29,8 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
             'echo abc | while IFS= read -r line; do echo "$line"; done | echo done\n'
         ),
         "mismatch.sh": "echo abc | cat\n",
+        "approximate-mismatch.sh": 'echo "$VALUE" | cat\n',
+        "fallback-mismatch.sh": "missingcmd | cat\n",
         "compound.sh": (
             'echo abc | while IFS= read -r line; do echo "$line"; done | echo done\n'
         ),
@@ -39,6 +41,10 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
         ),
         "output-assertion.sh": (
             '# @assert_output "echo abc" : "def"\n'
+            "echo abc | echo done\n"
+        ),
+        "input-assertion.sh": (
+            '# @assert_input "echo abc" : "def"\n'
             "echo abc | echo done\n"
         ),
         "contains-assertion.sh": (
@@ -125,7 +131,12 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
 
     mismatch = results["mismatch.sh"]
     assert mismatch["status"] == "partial"
-    assert mismatch["diagnostics"] == []
+    assert len(mismatch["diagnostics"]) == 1
+    assert mismatch["diagnostics"][0]["kind"] == "input_mismatch"
+    assert mismatch["diagnostics"][0]["evidence"] == "potential"
+    assert mismatch["diagnostics"][0]["evidence_limits"] == ["unverified_model"]
+    assert mismatch["diagnostics"][0]["producer"] == "echo"
+    assert mismatch["diagnostics"][0]["consumer"] == "cat"
     assert mismatch["model_coverage"][0]["command"] == "echo"
     assert mismatch["model_coverage"][0]["invocation_supported"] is True
     assert mismatch["model_coverage"][1]["command"] == "cat"
@@ -137,6 +148,22 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
         and event["reason"] == "no_verified_invocation"
         for event in mismatch["coverage_events"]
     )
+
+    approximate_mismatch = results["approximate-mismatch.sh"]["diagnostics"][0]
+    assert approximate_mismatch["evidence"] == "potential"
+    assert approximate_mismatch["evidence_limits"] == [
+        "model_approximation",
+        "unverified_model",
+    ]
+
+    fallback_mismatch = results["fallback-mismatch.sh"]["diagnostics"][0]
+    assert fallback_mismatch["model_basis"] == "fallback"
+    assert fallback_mismatch["evidence"] == "potential"
+    assert fallback_mismatch["evidence_limits"] == [
+        "unknown_input",
+        "model_fallback",
+        "unverified_model",
+    ]
 
     compound = results["compound.sh"]
     assert compound["status"] == "partial"
@@ -160,6 +187,10 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
     assert output_assertion["kind"] == "assertion_violation"
     assert output_assertion["line"] == 2
     assert output_assertion["expected_type"] == "def"
+
+    input_assertion = results["input-assertion.sh"]["diagnostics"][0]
+    assert input_assertion["kind"] == "assertion_violation"
+    assert "input violates an RT assertion" in input_assertion["message"]
 
     contains_assertion = results["contains-assertion.sh"]["diagnostics"][0]
     assert contains_assertion["kind"] == "contains_violation"

@@ -203,7 +203,10 @@ class RTAdapter:
         FileFailure | None,
     ]:
         from shasta import ast_node as ast
-        from rt.type_checking.annotations import EnvAnnotationKind
+        from rt.type_checking.annotations import (
+            CommandAnnotationKind,
+            EnvAnnotationKind,
+        )
         from rt.type_checking.checker import (
             AssertionViolationError,
             ContainsViolationError,
@@ -340,34 +343,24 @@ class RTAdapter:
                 ),
             )
 
+        if any(event.kind == "unsupported_pipeline" for event in events):
+            return [], events, model_records, False, None
+
         has_concretization = any(
             annotation.kind == EnvAnnotationKind.CONCRETIZE
             for annotations in pipeline.env.values()
             for annotation in annotations
         )
-        if any(event.kind != "model_approximation" for event in events):
-            return [], events, model_records, False, None
 
         fallback_exceptions: dict[int, str] = {}
+        command_types: list[object] = []
         try:
-            with self._track_model_resolver_fallbacks(
-                [invocation for invocation, _ in pipeline.commands],
-                fallback_exceptions,
-            ):
-                errors = list(type_check(pipeline, heuristics=()))
-            diagnostics = [
-                self._map_diagnostic(error, command_nodes, command_names)
-                for error in errors
-                if isinstance(
-                    error,
-                    (
-                        InputMismatchError,
-                        AssertionViolationError,
-                        ContainsViolationError,
-                        HeuristicViolationError,
-                    ),
-                )
-            ]
+            with self._track_command_types(command_types):
+                with self._track_model_resolver_fallbacks(
+                    [invocation for invocation, _ in pipeline.commands],
+                    fallback_exceptions,
+                ):
+                    errors = list(type_check(pipeline, heuristics=()))
         except Exception as error:
             return (
                 [],
@@ -380,10 +373,9 @@ class RTAdapter:
         resolution_fallback = False
         for index, (invocation, _) in enumerate(pipeline.commands):
             exception_name = fallback_exceptions.get(id(invocation))
-            if exception_name is None:
+            if exception_name is None and model_records[index].model_present:
                 model_records[index] = replace(
-                    model_records[index],
-                    resolution="resolved",
+                    model_records[index], resolution="resolved"
                 )
                 if model_records[index].precision == "approximate":
                     events.append(
@@ -398,6 +390,13 @@ class RTAdapter:
                             reason="approximate_model",
                         )
                     )
+                continue
+            if exception_name is None:
+                resolution_fallback = True
+                model_records[index] = replace(
+                    model_records[index],
+                    resolution="generic_fallback",
+                )
                 continue
             resolution_fallback = True
             model_records[index] = replace(
@@ -420,12 +419,146 @@ class RTAdapter:
                 )
             )
 
+        input_limits = self._input_limits_by_command(model_records, command_types)
+        diagnostics: list[EngineDiagnostic] = []
+        for error in errors:
+            if not isinstance(
+                error,
+                (
+                    InputMismatchError,
+                    AssertionViolationError,
+                    ContainsViolationError,
+                    HeuristicViolationError,
+                ),
+            ):
+                continue
+            diagnostic = self._map_diagnostic(error, command_nodes, command_names)
+            if isinstance(error, InputMismatchError):
+                annotations = pipeline.commands[error.cmd_idx][1]
+                if any(
+                    annotation.kind == CommandAnnotationKind.ASSERT_INPUT
+                    for annotation in annotations
+                ):
+                    diagnostic = replace(
+                        diagnostic,
+                        kind="assertion_violation",
+                        message=(
+                            f"{diagnostic.command} input violates an RT assertion"
+                        ),
+                    )
+                else:
+                    diagnostic = self._input_mismatch_evidence(
+                        diagnostic,
+                        error,
+                        input_limits[error.cmd_idx],
+                        command_names,
+                    )
+            diagnostics.append(diagnostic)
+
         return (
             diagnostics,
             events,
             model_records,
-            not has_concretization and not resolution_fallback,
+            not has_concretization
+            and not resolution_fallback
+            and not any(event.kind != "model_approximation" for event in events),
             None,
+        )
+
+    @staticmethod
+    def _input_limits_by_command(
+        model_records: Sequence[CommandModelCoverage],
+        command_types: Sequence[object],
+    ) -> list[tuple[str, ...]]:
+        from rt.regular_types.stream_transform import Constant
+
+        limits = {"unknown_input"}
+        per_command: list[tuple[str, ...]] = []
+        for index, record in enumerate(model_records):
+            own_limits = RTAdapter._model_evidence_limits(record)
+            per_command.append(
+                RTAdapter._ordered_evidence_limits(limits | own_limits)
+            )
+            if index < len(command_types):
+                command_type = command_types[index]
+                if isinstance(command_type.transform, Constant):
+                    limits = set(own_limits)
+                else:
+                    limits.update(own_limits)
+            else:
+                limits.update(own_limits)
+        return per_command
+
+    @staticmethod
+    def _model_evidence_limits(record: CommandModelCoverage) -> set[str]:
+        if (
+            not record.model_present
+            or record.model_source == "generic_fallback"
+            or record.resolution == "generic_fallback"
+        ):
+            return {"model_fallback"}
+        if record.precision == "approximate":
+            return {"model_approximation"}
+        if (
+            not record.invocation_supported
+            or record.precision == "unverified"
+            or not record.target_semantics
+            or not record.invocation_rule
+            or not record.precision_basis
+        ):
+            return {"unverified_model"}
+        return set()
+
+    @staticmethod
+    def _ordered_evidence_limits(limits: set[str]) -> tuple[str, ...]:
+        order = (
+            "unknown_input",
+            "model_approximation",
+            "model_fallback",
+            "assumed_context",
+            "unverified_model",
+        )
+        return tuple(kind for kind in order if kind in limits)
+
+    @staticmethod
+    def _input_mismatch_evidence(
+        diagnostic: EngineDiagnostic,
+        error: object,
+        evidence_limits: tuple[str, ...],
+        command_names: Sequence[str],
+    ) -> EngineDiagnostic:
+        witness = getattr(error, "witness", None)
+        actual = getattr(error, "actual", None)
+        expected = getattr(error, "expected", None)
+        witness_valid = bool(
+            isinstance(witness, str)
+            and actual is not None
+            and expected is not None
+            and actual.automaton.run(witness)
+            and not expected.automaton.run(witness)
+        )
+        if not witness_valid and "unverified_model" not in evidence_limits:
+            evidence_limits = RTAdapter._ordered_evidence_limits(
+                set(evidence_limits) | {"unverified_model"}
+            )
+        command_index = diagnostic.command_index
+        producer = command_names[command_index - 1] if command_index > 0 else None
+        consumer = (
+            command_names[command_index]
+            if 0 <= command_index < len(command_names)
+            else diagnostic.command
+        )
+        return replace(
+            diagnostic,
+            model_basis=(
+                "fallback" if "model_fallback" in evidence_limits else "modeled"
+            ),
+            evidence=(
+                "contract" if witness_valid and not evidence_limits else "potential"
+            ),
+            evidence_limits=evidence_limits,
+            producer=producer,
+            consumer=consumer,
         )
 
     def _command_model_records(
@@ -618,6 +751,25 @@ class RTAdapter:
             finally:
                 for resolver, original_resolve in patched.values():
                     resolver.resolve = original_resolve
+
+    @staticmethod
+    @contextmanager
+    def _track_command_types(command_types: list[object]) -> Iterator[None]:
+        from rt.regular_types.database import registry
+
+        with _MODEL_RESOLUTION_LOCK:
+            original_get_type = registry.get_type
+
+            def tracked_get_type(*args: object, **kwargs: object) -> object:
+                command_type = original_get_type(*args, **kwargs)
+                command_types.append(command_type)
+                return command_type
+
+            registry.get_type = tracked_get_type
+            try:
+                yield
+            finally:
+                registry.get_type = original_get_type
 
     def _map_diagnostic(
         self,

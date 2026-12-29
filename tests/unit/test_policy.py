@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from rtcheck.config import EffectiveConfig
 from rtcheck.policy import apply_policy, visible_diagnostics
 from rtcheck.result import (
@@ -10,6 +12,7 @@ from rtcheck.result import (
     ScanReport,
     ScanResult,
 )
+from rtcheck.rt_adapter import RTAdapter
 
 
 def mismatch() -> EngineDiagnostic:
@@ -100,3 +103,90 @@ def test_failure_and_coverage_requirements_override_diagnostic_threshold() -> No
     assert required_report.run_errors == (
         RunError("no_checked_pipeline", "no pipeline was fully checked"),
     )
+
+
+class _Language:
+    def __init__(self, accepted: set[str]) -> None:
+        self.accepted = accepted
+
+    def run(self, value: str) -> bool:
+        return value in self.accepted
+
+
+def _stream(*values: str) -> SimpleNamespace:
+    return SimpleNamespace(automaton=_Language(set(values)))
+
+
+def test_contract_evidence_requires_a_verified_witness_and_unrestricted_lineage() -> None:
+    error = SimpleNamespace(
+        witness="safe",
+        actual=_stream("safe", "other"),
+        expected=_stream("required"),
+    )
+    original = mismatch()
+
+    contract = RTAdapter._input_mismatch_evidence(
+        original, error, (), ("echo", "cat")
+    )
+    potential = RTAdapter._input_mismatch_evidence(
+        original, error, ("unknown_input", "model_approximation"), ("echo", "cat")
+    )
+
+    assert contract.evidence == "contract"
+    assert contract.evidence_limits == ()
+    assert contract.producer == "echo"
+    assert contract.consumer == "cat"
+    assert potential.evidence == "potential"
+    assert potential.evidence_limits == ("unknown_input", "model_approximation")
+
+
+def test_invalid_counterexample_adds_an_unverified_model_limit() -> None:
+    error = SimpleNamespace(
+        witness="required",
+        actual=_stream("safe", "other"),
+        expected=_stream("required"),
+    )
+
+    diagnostic = RTAdapter._input_mismatch_evidence(
+        mismatch(), error, (), ("echo", "cat")
+    )
+
+    assert diagnostic.evidence == "potential"
+    assert diagnostic.evidence_limits == ("unverified_model",)
+
+
+def test_fallback_in_dependency_chain_sets_fallback_model_basis() -> None:
+    error = SimpleNamespace(
+        witness="safe",
+        actual=_stream("safe", "other"),
+        expected=_stream("required"),
+    )
+
+    diagnostic = RTAdapter._input_mismatch_evidence(
+        mismatch(), error, ("model_fallback",), ("echo", "cat")
+    )
+
+    assert diagnostic.model_basis == "fallback"
+    assert diagnostic.evidence == "potential"
+
+
+def test_first_stage_contract_has_no_upstream_producer() -> None:
+    error = SimpleNamespace(
+        witness="safe",
+        actual=_stream("safe", "other"),
+        expected=_stream("required"),
+    )
+    first_stage = EngineDiagnostic(
+        kind="input_mismatch",
+        command_index=0,
+        command="cat",
+        line=1,
+        message="cat input does not satisfy its RT model",
+    )
+
+    diagnostic = RTAdapter._input_mismatch_evidence(
+        first_stage, error, (), ("cat",)
+    )
+
+    assert diagnostic.producer is None
+    assert diagnostic.consumer == "cat"

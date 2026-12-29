@@ -69,6 +69,13 @@ def test_cli_reports_present_but_unverified_command_models(
     assert file_result["pipelines_checked"] == 0
     assert file_result["model_coverage"][1]["model_present"] is True
     assert file_result["model_coverage"][1]["invocation_supported"] is False
+    diagnostic = file_result["diagnostics"][0]
+    assert diagnostic["rule_id"] == "RTC001"
+    assert diagnostic["model_basis"] == "modeled"
+    assert diagnostic["evidence"] == "potential"
+    assert diagnostic["evidence_limits"] == ["unverified_model"]
+    assert diagnostic["producer"] == "echo"
+    assert diagnostic["consumer"] == "cat"
     assert report["summary"]["coverage_event_counts"] == {"unmodeled_command": 1}
     assert report["summary"]["model_coverage"] == {
         "records": 2,

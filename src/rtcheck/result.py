@@ -72,6 +72,11 @@ class EngineDiagnostic:
     command: str
     line: int | None
     message: str
+    model_basis: str = "modeled"
+    evidence: str = "potential"
+    evidence_limits: tuple[str, ...] = ()
+    producer: str | None = None
+    consumer: str | None = None
     witness: str | None = None
     actual_type: str | None = None
     expected_type: str | None = None

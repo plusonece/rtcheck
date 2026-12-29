@@ -624,7 +624,15 @@ def _deserialize_result(data: dict[str, Any]) -> ScanResult:
             or model_coverage_omitted < 0
         ):
             raise TypeError("model coverage exceeds its protocol bounds")
-        diagnostics = tuple(EngineDiagnostic(**item) for item in data["diagnostics"])
+        diagnostics = tuple(
+            EngineDiagnostic(
+                **{
+                    **item,
+                    "evidence_limits": tuple(item.get("evidence_limits", ())),
+                }
+            )
+            for item in data["diagnostics"]
+        )
         events = tuple(CoverageEvent(**item) for item in data["coverage_events"])
         model_coverage = tuple(
             CommandModelCoverage(
