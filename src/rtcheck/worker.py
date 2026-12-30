@@ -118,20 +118,25 @@ def main() -> int:
                 _error_message(request_id, "invalid_request", "engine_options must be an object"),
             )
             continue
-        if engine_options.get("concretize", False):
+        concretize = engine_options.get("concretize", False)
+        if type(concretize) is not bool:
             _write_message(
                 protocol_output,
                 _error_message(
                     request_id,
-                    "unsupported_option",
-                    "file concretization is not available in this worker",
+                    "invalid_request",
+                    "engine_options.concretize must be a boolean",
                 ),
             )
             continue
 
         try:
             with redirect_stdout(sys.stderr):
-                result = adapter.analyze_file(absolute_path, workspace)
+                result = adapter.analyze_file(
+                    absolute_path,
+                    workspace,
+                    concretize=concretize,
+                )
         except Exception as error:
             _write_message(
                 protocol_output,

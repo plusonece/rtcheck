@@ -211,20 +211,6 @@ def create_request(args: argparse.Namespace, invocation_directory: Path) -> CLIR
 
 
 def execute_request(request: CLIRequest) -> ScanExecution:
-    if request.config.concretize:
-        return ScanExecution(
-            report=ScanReport(
-                files=(),
-                run_errors=(
-                    RunError(
-                        code="unsupported_option",
-                        message="bounded file concretization is not available yet",
-                    ),
-                ),
-            ),
-            worker_pid=None,
-        )
-
     resolved_config = ResolvedConfig(
         workspace=request.workspace,
         source=request.config_source,
@@ -239,4 +225,5 @@ def execute_request(request: CLIRequest) -> ScanExecution:
         plan,
         timeout_seconds=request.config.timeout_seconds,
         scan_timeout_seconds=request.config.scan_timeout_seconds,
+        concretize=request.config.concretize,
     )

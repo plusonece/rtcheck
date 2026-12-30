@@ -43,6 +43,7 @@
     "protocol_line_bytes": 8388608,
     "stderr_line_bytes": 4096,
     "stderr_capture_bytes": 65536,
-    "model_coverage_records_per_file": 1024
+    "model_coverage_records_per_file": 1024,
+    "concretized_file_bytes": 1048576
   }
 }

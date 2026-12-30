@@ -209,6 +209,7 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
     concretize = results["concretize.sh"]
     assert concretize["status"] == "partial"
     assert concretize["coverage_events"][0]["kind"] == "concretization_unavailable"
+    assert concretize["coverage_events"][0]["reason"] == "disabled"
     assert concretize["coverage_events"][0]["line"] == 1
     assert "SECRET_DATA_FROM_DISK" not in completed.stdout
 

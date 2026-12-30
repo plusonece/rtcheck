@@ -14,6 +14,7 @@ from rtcheck.limits import (
     MAX_STDERR_CAPTURE_BYTES,
     MAX_STDERR_LINE_BYTES,
     MAX_MODEL_COVERAGE_RECORDS_PER_FILE,
+    MAX_CONCRETIZED_FILE_BYTES,
 )
 from rtcheck.model_support import MODEL_CATALOG_REVISION, MODEL_CATALOG_SHA256
 
@@ -96,6 +97,7 @@ def read_runtime_manifest() -> dict[str, Any]:
         "stderr_line_bytes": MAX_STDERR_LINE_BYTES,
         "stderr_capture_bytes": MAX_STDERR_CAPTURE_BYTES,
         "model_coverage_records_per_file": MAX_MODEL_COVERAGE_RECORDS_PER_FILE,
+        "concretized_file_bytes": MAX_CONCRETIZED_FILE_BYTES,
     }:
         raise ValueError("runtime manifest and worker resource limits do not match")
 

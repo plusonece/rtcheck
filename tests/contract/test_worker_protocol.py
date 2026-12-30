@@ -67,3 +67,40 @@ def test_worker_rejects_a_stale_runtime_identity(tmp_path: Path) -> None:
 
     with pytest.raises(WorkerProtocolError, match="runtime identity mismatch"):
         WorkerClient(java_home(), scratch_parent=tmp_path, command=command)
+
+
+def test_concretization_permission_is_scoped_to_each_worker_request(
+    tmp_path: Path,
+) -> None:
+    concrete = tmp_path / "records.txt"
+    concrete.write_text("needle\nother\n", encoding="utf-8")
+    script = tmp_path / "deploy.sh"
+    script.write_text(
+        '# @concretize INPUT : "records.txt"\ncat "$INPUT" | cat\n',
+        encoding="utf-8",
+    )
+
+    with WorkerClient(java_home(), scratch_parent=tmp_path) as worker:
+        enabled = worker.scan(
+            script,
+            tmp_path,
+            engine_options={"concretize": True},
+        )
+        disabled = worker.scan(
+            script,
+            tmp_path,
+            engine_options={"concretize": False},
+        )
+
+    assert enabled.environment_dependent is True
+    assert any(
+        event.kind == "assumed_context"
+        and event.reason == "concretized_file"
+        for event in enabled.coverage_events
+    )
+    assert disabled.environment_dependent is False
+    assert any(
+        event.kind == "concretization_unavailable"
+        and event.reason == "disabled"
+        for event in disabled.coverage_events
+    )

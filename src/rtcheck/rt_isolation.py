@@ -3,7 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import contextmanager
 from pathlib import Path
+from threading import RLock
+from typing import Iterator
+
+
+_ORIGINAL_CONCRETIZE_FILE_TO_PATTERN: Callable[[str, Path], str] | None = None
+_CONCRETIZE_HOOK_LOCK = RLock()
 
 
 def _install_jvm_heap_limit() -> None:
@@ -41,6 +48,7 @@ def install_default_guards(
     on_blocked_concretization: Callable[[str, Path], None],
 ) -> None:
     """Disable user model overrides and unbounded parser file reads."""
+    global _ORIGINAL_CONCRETIZE_FILE_TO_PATTERN
     _install_jvm_heap_limit()
     from rt.regular_types.database import registry
     from rt.shell import parser
@@ -57,6 +65,9 @@ def install_default_guards(
     ):
         raise RuntimeError("the pinned RT isolation hooks are unavailable")
 
+    if _ORIGINAL_CONCRETIZE_FILE_TO_PATTERN is None:
+        _ORIGINAL_CONCRETIZE_FILE_TO_PATTERN = parser._concretize_file_to_pattern
+
     registry._load_user_yaml_resolvers = lambda: {}
     registry._load_aliases = lambda: {}
 
@@ -65,3 +76,26 @@ def install_default_guards(
         return ".*"
 
     parser._concretize_file_to_pattern = block_file_concretization
+
+
+@contextmanager
+def allow_bounded_concretization(
+    handler: Callable[[str, Path], str],
+) -> Iterator[None]:
+    """Temporarily route parser concretization through an RTCheck bound."""
+    from rt.shell import parser
+
+    with _CONCRETIZE_HOOK_LOCK:
+        previous = parser._concretize_file_to_pattern
+        parser._concretize_file_to_pattern = handler
+        try:
+            yield
+        finally:
+            parser._concretize_file_to_pattern = previous
+
+
+def concretize_bounded_snapshot(path: Path, script: Path) -> str:
+    """Apply the pinned RT encoder to a file snapshot already bounded by RTCheck."""
+    if _ORIGINAL_CONCRETIZE_FILE_TO_PATTERN is None:
+        raise RuntimeError("RT concretization hook is unavailable")
+    return _ORIGINAL_CONCRETIZE_FILE_TO_PATTERN(str(path), script)

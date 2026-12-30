@@ -26,6 +26,7 @@ from rtcheck.result import (
     ScanResult,
 )
 from rtcheck.limits import (
+    MAX_CONCRETIZED_FILE_BYTES,
     MAX_MODEL_COVERAGE_RECORDS_PER_FILE,
     MAX_SOURCE_BYTES,
 )
@@ -35,7 +36,11 @@ from rtcheck.model_support import (
     option_shapes,
     operand_shape,
 )
-from rtcheck.rt_isolation import install_default_guards
+from rtcheck.rt_isolation import (
+    allow_bounded_concretization,
+    concretize_bounded_snapshot,
+    install_default_guards,
+)
 
 
 _MODEL_RESOLUTION_LOCK = RLock()
@@ -52,7 +57,9 @@ class RTAdapter:
 
     def __init__(self, temporary_directory: Path | None = None) -> None:
         self._temporary_directory = temporary_directory
-        self._blocked_concretizations: list[tuple[str, Path]] = []
+        self._blocked_concretizations: list[tuple[str, Path, str]] = []
+        self._used_concretizations: list[tuple[str, str]] = []
+        self._used_concretization_contexts: set[tuple[int, str]] = set()
         self._model_source_hashes: dict[tuple[str, str], str] = {}
         install_default_guards(self._record_blocked_concretization)
         self._install_raw_witness_patch()
@@ -68,7 +75,12 @@ class RTAdapter:
             run_errors=plan.run_errors,
         )
 
-    def analyze_file(self, path: Path, workspace: Path) -> ScanResult:
+    def analyze_file(
+        self,
+        path: Path,
+        workspace: Path,
+        concretize: bool = False,
+    ) -> ScanResult:
         display_path = self._display_path(path, workspace)
         try:
             source_path = path.resolve(strict=True)
@@ -97,6 +109,8 @@ class RTAdapter:
             return self._failed(display_path, "decode_error", str(error))
 
         self._blocked_concretizations.clear()
+        self._used_concretizations.clear()
+        self._used_concretization_contexts.clear()
         try:
             with tempfile.TemporaryDirectory(
                 prefix="rtcheck-source-",
@@ -104,14 +118,31 @@ class RTAdapter:
             ) as temporary_directory:
                 snapshot_path = Path(temporary_directory) / "script.sh"
                 snapshot_path.write_text(source_text, encoding="utf-8")
-                pipelines = self._parse_snapshot(snapshot_path)
+                pipelines = self._parse_snapshot(
+                    snapshot_path,
+                    source_path=source_path,
+                    workspace=workspace,
+                    temporary_directory=Path(temporary_directory),
+                    concretize=concretize,
+                    source_text=source_text,
+                )
         except Exception as error:
-            return self._failed(display_path, "parse_error", str(error))
+            failed = self._failed(display_path, "parse_error", str(error))
+            concrete_events = self._concretization_events(source_text)
+            concrete_events.extend(self._used_concretization_events(source_text))
+            return replace(
+                failed,
+                coverage_events=tuple(concrete_events),
+                environment_dependent=bool(self._used_concretizations),
+            )
 
         pipeline_count = len(pipelines)
         checked_count = 0
         diagnostics: list[EngineDiagnostic] = []
         coverage_events = self._concretization_events(source_text)
+        coverage_events.extend(
+            self._used_concretization_events(source_text)
+        )
         model_coverage: list[CommandModelCoverage] = []
         model_coverage_omitted = 0
         model_event_positions: dict[
@@ -187,12 +218,244 @@ class RTAdapter:
             model_coverage=tuple(model_coverage),
             model_coverage_omitted=model_coverage_omitted,
             failure=first_failure,
+            environment_dependent=bool(self._used_concretizations),
         )
 
-    def _parse_snapshot(self, path: Path) -> list[object]:
+    def _parse_snapshot(
+        self,
+        path: Path,
+        source_path: Path | None = None,
+        workspace: Path | None = None,
+        temporary_directory: Path | None = None,
+        concretize: bool = False,
+        source_text: str | None = None,
+    ) -> list[object]:
         from rt.shell.parser import parse_pipelines
 
-        return list(parse_pipelines(path))
+        if not concretize:
+            return list(parse_pipelines(path))
+        if source_path is None or workspace is None or temporary_directory is None:
+            raise ValueError("bounded concretization needs source and workspace paths")
+        if source_text is None:
+            raise ValueError("bounded concretization needs the source snapshot text")
+
+        blocked_pipelines = list(parse_pipelines(path))
+        allowed_paths = self._concretization_requests(
+            blocked_pipelines,
+            source_text,
+        )
+        self._blocked_concretizations.clear()
+        pattern_cache: dict[str, str] = {}
+
+        def bounded_concretize(path_value: str, script: Path) -> str:
+            return self._bounded_concretize_file(
+                path_value,
+                source_path,
+                workspace,
+                temporary_directory,
+                allowed_paths,
+                pattern_cache,
+            )
+
+        with allow_bounded_concretization(bounded_concretize):
+            pipelines = list(parse_pipelines(path))
+        self._normalize_concretization_annotations(pipelines)
+        return pipelines
+
+    @staticmethod
+    def _normalize_concretization_annotations(
+        pipelines: Sequence[object],
+    ) -> None:
+        from rt.type_checking.annotations import EnvAnnotationKind
+
+        for pipeline in pipelines:
+            env_annotations = pipeline.env
+            if not isinstance(env_annotations, dict):
+                continue
+            additions: dict[str, list[object]] = {}
+            for name, annotations in list(env_annotations.items()):
+                concrete_annotations = [
+                    annotation
+                    for annotation in annotations
+                    if annotation.kind == EnvAnnotationKind.CONCRETIZE
+                ]
+                if not concrete_annotations:
+                    continue
+                aliases = {f"${name}", f"${{{name}}}"}
+                for invocation, _ in pipeline.commands:
+                    for operand in invocation.operand_list:
+                        if operand.name not in aliases:
+                            continue
+                        existing = env_annotations.get(operand.name, ())
+                        additions.setdefault(operand.name, []).extend(
+                            annotation
+                            for annotation in concrete_annotations
+                            if annotation not in existing
+                            and annotation not in additions.get(operand.name, ())
+                        )
+            for alias, annotations in additions.items():
+                env_annotations.setdefault(alias, []).extend(annotations)
+
+    def _concretization_requests(
+        self,
+        pipelines: Sequence[object],
+        source_text: str,
+    ) -> dict[str, set[tuple[int, str]]]:
+        from rt.type_checking.annotations import EnvAnnotationKind
+
+        requests: dict[str, set[tuple[int, str]]] = {}
+        for pipeline in pipelines:
+            command_nodes = [
+                item
+                for item in pipeline.ast.items
+                if type(item).__name__ == "CommandNode"
+            ]
+            start_line = (
+                command_nodes[0].line_number if command_nodes else 1
+            )
+            for name, annotations in pipeline.env.items():
+                if not any(
+                    annotation.kind == EnvAnnotationKind.CONCRETIZE
+                    for annotation in annotations
+                ):
+                    continue
+                referenced = any(
+                    self._command_uses_environment_annotation(
+                        invocation,
+                        name,
+                        EnvAnnotationKind.CONCRETIZE,
+                    )
+                    for invocation, _ in pipeline.commands
+                )
+                if not referenced:
+                    continue
+                path_value = self._concretization_target_for_name(
+                    source_text,
+                    start_line,
+                    name,
+                )
+                if path_value is not None:
+                    requests.setdefault(path_value, set()).add((start_line, name))
+        return requests
+
+    @staticmethod
+    def _concretization_target_for_name(
+        source_text: str,
+        pipeline_start_line: int,
+        name: str,
+    ) -> str | None:
+        from rt.shell import parser as shell_parser
+
+        lines = source_text.splitlines()
+        start = min(pipeline_start_line - 2, len(lines) - 1)
+        for index in range(start, -1, -1):
+            line = lines[index]
+            if line.strip() and not line.lstrip().startswith("#"):
+                break
+            match = shell_parser._COLON_PATTERN.match(line)
+            if match is None:
+                continue
+            left = match.group(2) or match.group(3) or match.group(4)
+            right = match.group(5) or match.group(6) or match.group(7)
+            if match.group(1) == "concretize" and left == name:
+                return right
+        return None
+
+    def _bounded_concretize_file(
+        self,
+        path_value: str,
+        source_path: Path,
+        workspace: Path,
+        temporary_directory: Path,
+        allowed_paths: dict[str, set[tuple[int, str]]],
+        pattern_cache: dict[str, str],
+    ) -> str:
+        allowed_contexts = allowed_paths.get(path_value)
+        if not allowed_contexts:
+            self._record_blocked_concretization(
+                path_value,
+                source_path,
+                "unreferenced",
+            )
+            return ".*"
+        if path_value in pattern_cache:
+            self._used_concretization_contexts.update(allowed_contexts)
+            return pattern_cache[path_value]
+
+        candidate = Path(path_value)
+        if not candidate.is_absolute():
+            candidate = source_path.parent / candidate
+        try:
+            resolved_path = candidate.resolve(strict=True)
+        except (OSError, RuntimeError):
+            self._record_blocked_concretization(
+                path_value,
+                source_path,
+                "file_unavailable",
+            )
+            return ".*"
+
+        workspace_root = workspace.resolve()
+        try:
+            relative_path = resolved_path.relative_to(workspace_root).as_posix()
+        except ValueError:
+            self._record_blocked_concretization(
+                path_value,
+                source_path,
+                "path_outside_workspace",
+            )
+            return ".*"
+        if not resolved_path.is_file():
+            self._record_blocked_concretization(
+                path_value,
+                source_path,
+                "not_regular_file",
+            )
+            return ".*"
+
+        try:
+            if resolved_path.stat().st_size > MAX_CONCRETIZED_FILE_BYTES:
+                self._record_blocked_concretization(
+                    path_value,
+                    source_path,
+                    "file_too_large",
+                )
+                return ".*"
+            with resolved_path.open("rb") as concrete_file:
+                concrete_bytes = concrete_file.read(MAX_CONCRETIZED_FILE_BYTES + 1)
+        except OSError:
+            self._record_blocked_concretization(
+                path_value,
+                source_path,
+                "file_unavailable",
+            )
+            return ".*"
+        if len(concrete_bytes) > MAX_CONCRETIZED_FILE_BYTES:
+            self._record_blocked_concretization(
+                path_value,
+                source_path,
+                "file_too_large",
+            )
+            return ".*"
+
+        snapshot_path = temporary_directory / f"concretized-{len(pattern_cache)}.txt"
+        try:
+            snapshot_path.write_text(
+                concrete_bytes.decode("utf-8", errors="replace"),
+                encoding="utf-8",
+            )
+            pattern = concretize_bounded_snapshot(snapshot_path, source_path)
+        except OSError:
+            self._record_blocked_concretization(
+                path_value,
+                source_path,
+                "file_unavailable",
+            )
+            return ".*"
+        pattern_cache[path_value] = pattern
+        self._used_concretization_contexts.update(allowed_contexts)
+        self._used_concretizations.append((path_value, relative_path))
+        return pattern
 
     def _check_pipeline(
         self,
@@ -637,16 +900,18 @@ class RTAdapter:
 
         for name, annotations in env_annotations.items():
             for annotation in annotations:
-                if annotation.kind not in {
-                    EnvAnnotationKind.VAR,
-                    EnvAnnotationKind.FILE,
-                }:
+                if annotation.kind == EnvAnnotationKind.CONCRETIZE:
+                    if (pipeline_start_line, name) not in (
+                        self._used_concretization_contexts
+                    ):
+                        continue
+                    reason = "concretized_file"
+                elif annotation.kind == EnvAnnotationKind.VAR:
+                    reason = "variable_annotation"
+                elif annotation.kind == EnvAnnotationKind.FILE:
+                    reason = "file_annotation"
+                else:
                     continue
-                reason = (
-                    "variable_annotation"
-                    if annotation.kind == EnvAnnotationKind.VAR
-                    else "file_annotation"
-                )
                 for index, (invocation, _) in enumerate(commands):
                     if not self._command_uses_environment_annotation(
                         invocation,
@@ -697,7 +962,10 @@ class RTAdapter:
                 if isinstance(argument, str):
                     option_arguments.append(argument)
         values = operands + option_arguments
-        if annotation_kind == EnvAnnotationKind.FILE:
+        if annotation_kind in {
+            EnvAnnotationKind.FILE,
+            EnvAnnotationKind.CONCRETIZE,
+        }:
             normalized_name = name.strip("{}$")
             variable_pattern = re.compile(
                 rf"\$\{{{re.escape(normalized_name)}\}}"
@@ -775,6 +1043,17 @@ class RTAdapter:
         command_line: int | None,
     ) -> int | None:
         from rt.shell import parser as shell_parser
+        from rt.type_checking.annotations import EnvAnnotationKind
+
+        if annotation.kind == EnvAnnotationKind.CONCRETIZE:
+            path_value = RTAdapter._concretization_target_for_name(
+                source_text,
+                pipeline_start_line,
+                annotation.name,
+            )
+            if path_value is not None:
+                return RTAdapter._concretization_line(source_text, path_value)
+            return command_line
 
         lines = source_text.splitlines()
         start = min(pipeline_start_line - 2, len(lines) - 1)
@@ -1435,21 +1714,55 @@ class RTAdapter:
             )
         raise TypeError(f"unsupported RT diagnostic: {type(error).__name__}")
 
-    def _record_blocked_concretization(self, path: str, script: Path) -> None:
-        self._blocked_concretizations.append((path, script))
+    def _record_blocked_concretization(
+        self,
+        path: str,
+        script: Path,
+        reason: str = "disabled",
+    ) -> None:
+        self._blocked_concretizations.append((path, script, reason))
 
     def _concretization_events(self, source_text: str) -> list[CoverageEvent]:
+        messages = {
+            "disabled": "file concretization is disabled for this scan",
+            "unreferenced": "the concretization target is not referenced by a command",
+            "file_unavailable": "the concretization target could not be read",
+            "path_outside_workspace": "the concretization target resolves outside the workspace",
+            "not_regular_file": "the concretization target is not a regular file",
+            "file_too_large": "the concretization target exceeds the size limit",
+        }
         events: list[CoverageEvent] = []
-        for concretized_path, _ in self._blocked_concretizations:
+        for concretized_path, _, reason in self._blocked_concretizations:
             line = self._concretization_line(source_text, concretized_path)
             events.append(
                 CoverageEvent(
                     kind="concretization_unavailable",
                     line=line,
-                    message="default analysis did not read a concretized file",
+                    message=messages.get(
+                        reason,
+                        "the concretization target could not be used",
+                    ),
+                    reason=reason,
                 )
             )
         return events
+
+    def _used_concretization_events(
+        self,
+        source_text: str,
+    ) -> list[CoverageEvent]:
+        return [
+            CoverageEvent(
+                kind="assumed_context",
+                line=self._concretization_line(source_text, path_value),
+                message=(
+                    "analysis uses bounded contents from workspace file "
+                    f"{relative_path}"
+                ),
+                reason="concretized_file",
+            )
+            for path_value, relative_path in self._used_concretizations
+        ]
 
     @staticmethod
     def _install_raw_witness_patch() -> None:

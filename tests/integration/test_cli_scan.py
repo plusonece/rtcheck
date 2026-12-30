@@ -156,18 +156,122 @@ def test_cli_reports_invalid_config_as_json_without_starting_the_worker(
     assert completed.stderr == ""
 
 
-def test_cli_does_not_claim_unimplemented_formats_or_concretization(
-    tmp_path: Path,
-) -> None:
+def test_cli_does_not_claim_unimplemented_github_format(tmp_path: Path) -> None:
     (tmp_path / "deploy.sh").write_text("echo abc | cat\n", encoding="utf-8")
 
     github = run_cli(tmp_path, "--format", "github", "deploy.sh")
-    concrete = run_cli(tmp_path, "--concretize", "deploy.sh")
 
     assert github.returncode == 2
     assert "not available" in github.stderr
-    assert concrete.returncode == 2
-    assert "not available yet" in concrete.stdout
+
+
+def test_manual_concretization_is_bounded_and_workspace_scoped(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    scripts = workspace / "scripts"
+    scripts.mkdir()
+    concrete_file = scripts / "input.txt"
+    concrete_file.write_text("needle\nother\n", encoding="utf-8")
+    script = scripts / "deploy.sh"
+    script.write_text(
+        '# @concretize INPUT : "input.txt"\ncat "$INPUT" | cat\n',
+        encoding="utf-8",
+    )
+
+    completed = run_cli(
+        workspace,
+        "--format",
+        "json",
+        "--concretize",
+        "scripts/deploy.sh",
+    )
+
+    assert completed.returncode == 0
+    report = json.loads(completed.stdout)
+    result = report["files"][0]
+    assert result["environment_dependent"] is True
+    assert any(
+        diagnostic["witness"] == "other"
+        for diagnostic in result["diagnostics"]
+    )
+    assert any(
+        event["kind"] == "assumed_context"
+        and event["reason"] == "concretized_file"
+        and "input.txt" in event["message"]
+        for event in result["coverage_events"]
+    )
+
+    outside_file = tmp_path / "outside.txt"
+    outside_file.write_text("outside\n", encoding="utf-8")
+    outside_script = scripts / "outside.sh"
+    outside_script.write_text(
+        f'# @concretize INPUT : "{outside_file}"\ncat "$INPUT" | cat\n',
+        encoding="utf-8",
+    )
+    blocked = run_cli(
+        workspace,
+        "--format",
+        "json",
+        "--concretize",
+        "scripts/outside.sh",
+    )
+
+    assert blocked.returncode == 0
+    blocked_result = json.loads(blocked.stdout)["files"][0]
+    assert blocked_result["environment_dependent"] is False
+    assert any(
+        event["kind"] == "concretization_unavailable"
+        and event["reason"] == "path_outside_workspace"
+        for event in blocked_result["coverage_events"]
+    )
+
+    large_file = scripts / "large.txt"
+    large_file.write_bytes(b"x" * (1024 * 1024 + 1))
+    large_script = scripts / "large.sh"
+    large_script.write_text(
+        '# @concretize INPUT : "large.txt"\ncat "$INPUT" | cat\n',
+        encoding="utf-8",
+    )
+    oversized = run_cli(
+        workspace,
+        "--format",
+        "json",
+        "--concretize",
+        "scripts/large.sh",
+    )
+
+    assert oversized.returncode == 0
+    oversized_result = json.loads(oversized.stdout)["files"][0]
+    assert oversized_result["environment_dependent"] is False
+    assert any(
+        event["kind"] == "concretization_unavailable"
+        and event["reason"] == "file_too_large"
+        for event in oversized_result["coverage_events"]
+    )
+
+    unused_script = scripts / "unused.sh"
+    unused_script.write_text(
+        '# @concretize UNUSED : "input.txt"\necho abc | echo done\n',
+        encoding="utf-8",
+    )
+    unused = run_cli(
+        workspace,
+        "--format",
+        "json",
+        "--concretize",
+        "scripts/unused.sh",
+    )
+
+    assert unused.returncode == 0
+    unused_result = json.loads(unused.stdout)["files"][0]
+    assert unused_result["environment_dependent"] is False
+    assert any(
+        event["kind"] == "concretization_unavailable"
+        and event["reason"] == "unreferenced"
+        for event in unused_result["coverage_events"]
+    )
 
 
 def test_cli_enforces_partial_and_minimum_checked_pipeline_options(

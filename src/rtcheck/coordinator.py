@@ -88,6 +88,7 @@ def run_scan_plan(
     timeout_seconds: float = 30,
     scan_timeout_seconds: float = 120,
     worker_command: Sequence[str] | None = None,
+    concretize: bool = False,
 ) -> ScanExecution:
     """Scan files in order, restarting workers within one total deadline."""
     results: list[ScanResult] = []
@@ -210,7 +211,7 @@ def run_scan_plan(
                 result = worker.scan(
                     path,
                     plan.workspace,
-                    engine_options={"concretize": False},
+                    engine_options={"concretize": concretize},
                     timeout_seconds=min(timeout_seconds, remaining),
                 )
                 results.append(result)
