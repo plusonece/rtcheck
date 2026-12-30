@@ -47,9 +47,38 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
             '# @assert_input "echo abc" : "def"\n'
             "echo abc | echo done\n"
         ),
+        "input-assertion-with-model.sh": (
+            '# @assert_input "cat" : "def"\n'
+            "echo abc | cat\n"
+        ),
+        "arrow-input-assertion.sh": (
+            '# @assert "def" -> "echo abc"\n'
+            "echo abc | echo done\n"
+        ),
         "contains-assertion.sh": (
             '# @assert_output_contains "echo abc" : "def"\n'
             "echo abc | echo done\n"
+        ),
+        "input-contains-assertion.sh": (
+            '# @assert_input_contains "echo done" : "safe"\n'
+            "echo abc | echo done\n"
+        ),
+        "assume-output.sh": (
+            '# @assume_output "echo done" : "safe"\n'
+            "echo abc | echo done | cat\n"
+        ),
+        "assume-input.sh": (
+            '# @assume_input "cat" : "safe"\n'
+            "echo abc | cat\n"
+        ),
+        "file-assumption.sh": (
+            '# @file records.txt : "safe"\n'
+            "cat records.txt | echo done\n"
+        ),
+        "source-assumption-isolation.sh": (
+            '# @var VALUE : "safe"\n'
+            "echo $VALUE | cat\n"
+            "echo abc | cat\n"
         ),
         "no-pipeline.sh": "echo no pipeline\n",
         "invalid-syntax.sh": "echo text |\n",
@@ -185,16 +214,70 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
 
     output_assertion = results["output-assertion.sh"]["diagnostics"][0]
     assert output_assertion["kind"] == "assertion_violation"
-    assert output_assertion["line"] == 2
+    assert output_assertion["line"] == 1
     assert output_assertion["expected_type"] == "def"
 
     input_assertion = results["input-assertion.sh"]["diagnostics"][0]
     assert input_assertion["kind"] == "assertion_violation"
+    assert input_assertion["line"] == 1
     assert "input violates an RT assertion" in input_assertion["message"]
+
+    input_assertion_with_model = results["input-assertion-with-model.sh"]
+    assert [item["kind"] for item in input_assertion_with_model["diagnostics"]] == [
+        "assertion_violation",
+        "input_mismatch",
+    ]
+    assert input_assertion_with_model["diagnostics"][0]["line"] == 1
+    assert input_assertion_with_model["diagnostics"][1]["line"] == 2
+    assert input_assertion_with_model["diagnostics"][1]["evidence_limits"] == [
+        "unverified_model"
+    ]
+
+    arrow_input_assertion = results["arrow-input-assertion.sh"]["diagnostics"][0]
+    assert arrow_input_assertion["kind"] == "assertion_violation"
+    assert arrow_input_assertion["line"] == 1
 
     contains_assertion = results["contains-assertion.sh"]["diagnostics"][0]
     assert contains_assertion["kind"] == "contains_violation"
+    assert contains_assertion["line"] == 1
     assert contains_assertion["witness"] == "def"
+
+    input_contains_assertion = results["input-contains-assertion.sh"]["diagnostics"][0]
+    assert input_contains_assertion["kind"] == "contains_violation"
+    assert input_contains_assertion["line"] == 1
+    assert input_contains_assertion["witness"] == "safe"
+
+    assumed_output = results["assume-output.sh"]
+    assert assumed_output["status"] == "partial"
+    assert any(
+        event["kind"] == "assumed_context"
+        and event["line"] == 1
+        and event["command"] == "echo"
+        for event in assumed_output["coverage_events"]
+    )
+    assert "assumed_context" in assumed_output["diagnostics"][0]["evidence_limits"]
+
+    assumed_input = results["assume-input.sh"]
+    assert any(
+        event["kind"] == "assumed_context"
+        and event["line"] == 1
+        and event["command"] == "cat"
+        for event in assumed_input["coverage_events"]
+    )
+
+    file_assumption = results["file-assumption.sh"]
+    assert any(
+        event["kind"] == "assumed_context"
+        and event["line"] == 1
+        and event["command"] == "cat"
+        and event["reason"] == "file_annotation"
+        for event in file_assumption["coverage_events"]
+    )
+
+    isolated_assumption = results["source-assumption-isolation.sh"]
+    assert len(isolated_assumption["diagnostics"]) == 2
+    assert "assumed_context" in isolated_assumption["diagnostics"][0]["evidence_limits"]
+    assert "assumed_context" not in isolated_assumption["diagnostics"][1]["evidence_limits"]
 
     assert results["no-pipeline.sh"]["status"] == "no_pipeline"
     assert results["invalid-syntax.sh"]["failure"]["code"] == "parse_error"

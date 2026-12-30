@@ -50,7 +50,7 @@ def test_cli_scans_one_real_file_and_emits_one_json_report(tmp_path: Path) -> No
 
     text = run_cli(tmp_path, "deploy.sh")
     assert text.returncode == 0
-    assert "deploy.sh:2" in text.stdout
+    assert "deploy.sh:1" in text.stdout
     assert "counterexample: 'abc'" in text.stdout
     assert "2 invocation shape(s) verified" in text.stdout
 

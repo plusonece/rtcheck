@@ -11,6 +11,7 @@ from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path
 from threading import RLock
+from types import SimpleNamespace
 from typing import Iterator
 
 from rtcheck.result import (
@@ -42,6 +43,7 @@ _AGGREGATED_MODEL_EVENT_KINDS = {
     "unmodeled_command",
     "model_resolution_fallback",
     "model_approximation",
+    "assumed_context",
 }
 
 
@@ -140,7 +142,7 @@ class RTAdapter:
                 checked,
                 failure,
             ) = (
-                self._check_pipeline(pipeline)
+                self._check_pipeline(pipeline, source_text)
             )
             diagnostics.extend(pipeline_diagnostics)
             for event in pipeline_events:
@@ -195,6 +197,7 @@ class RTAdapter:
     def _check_pipeline(
         self,
         pipeline: object,
+        source_text: str,
     ) -> tuple[
         list[EngineDiagnostic],
         list[CoverageEvent],
@@ -298,6 +301,18 @@ class RTAdapter:
                 ),
             )
 
+        pipeline_start_line = (
+            command_nodes[0].line_number if command_nodes else 1
+        )
+        assumption_contexts, assumption_events = self._source_assumption_contexts(
+            pipeline.commands,
+            pipeline.env,
+            source_text,
+            pipeline_start_line,
+            command_nodes,
+        )
+        events.extend(assumption_events)
+
         for record in model_records:
             if record.resolution == "model_resource_error":
                 model_resource_error = True
@@ -354,13 +369,48 @@ class RTAdapter:
 
         fallback_exceptions: dict[int, str] = {}
         command_types: list[object] = []
+        command_streams: dict[int, tuple[object, object]] = {}
+        input_assertion_indices = {
+            index
+            for index, (_, annotations) in enumerate(pipeline.commands)
+            if any(
+                annotation.kind == CommandAnnotationKind.ASSERT_INPUT
+                for annotation in annotations
+            )
+        }
+        builtin_input_errors: list[object] = []
         try:
-            with self._track_command_types(command_types):
+            with self._track_command_types(command_types, command_streams):
                 with self._track_model_resolver_fallbacks(
                     [invocation for invocation, _ in pipeline.commands],
                     fallback_exceptions,
                 ):
                     errors = list(type_check(pipeline, heuristics=()))
+                    if input_assertion_indices:
+                        assertion_free_pipeline = SimpleNamespace(
+                            commands=[
+                                (
+                                    invocation,
+                                    tuple(
+                                        annotation
+                                        for annotation in annotations
+                                        if annotation.kind
+                                        != CommandAnnotationKind.ASSERT_INPUT
+                                    ),
+                                )
+                                for invocation, annotations in pipeline.commands
+                            ],
+                            env=pipeline.env,
+                        )
+                        builtin_input_errors = [
+                            error
+                            for error in type_check(
+                                assertion_free_pipeline,
+                                heuristics=(),
+                            )
+                            if isinstance(error, InputMismatchError)
+                            and error.cmd_idx in input_assertion_indices
+                        ]
         except Exception as error:
             return (
                 [],
@@ -419,8 +469,14 @@ class RTAdapter:
                 )
             )
 
-        input_limits = self._input_limits_by_command(model_records, command_types)
+        input_limits, output_limits = self._evidence_limits_by_command(
+            pipeline.commands,
+            model_records,
+            command_types,
+            assumption_contexts,
+        )
         diagnostics: list[EngineDiagnostic] = []
+        used_contains_annotations: dict[int, set[int]] = {}
         for error in errors:
             if not isinstance(
                 error,
@@ -435,16 +491,36 @@ class RTAdapter:
             diagnostic = self._map_diagnostic(error, command_nodes, command_names)
             if isinstance(error, InputMismatchError):
                 annotations = pipeline.commands[error.cmd_idx][1]
-                if any(
-                    annotation.kind == CommandAnnotationKind.ASSERT_INPUT
-                    for annotation in annotations
-                ):
+                input_assertion = next(
+                    (
+                        annotation
+                        for annotation in reversed(annotations)
+                        if annotation.kind == CommandAnnotationKind.ASSERT_INPUT
+                    ),
+                    None,
+                )
+                if input_assertion is not None:
+                    source_line = self._command_annotation_line(
+                        source_text,
+                        pipeline_start_line,
+                        command_nodes[error.cmd_idx].line_number,
+                        input_assertion,
+                    )
                     diagnostic = replace(
                         diagnostic,
                         kind="assertion_violation",
+                        line=source_line,
                         message=(
                             f"{diagnostic.command} input violates an RT assertion"
                         ),
+                    )
+                    diagnostic = self._assertion_evidence(
+                        diagnostic,
+                        error.actual,
+                        error.expected,
+                        error.witness,
+                        input_limits[error.cmd_idx],
+                        command_names,
                     )
                 else:
                     diagnostic = self._input_mismatch_evidence(
@@ -453,7 +529,56 @@ class RTAdapter:
                         input_limits[error.cmd_idx],
                         command_names,
                     )
+            elif isinstance(error, AssertionViolationError):
+                annotations = pipeline.commands[error.cmd_idx][1]
+                assertion = next(
+                    (
+                        annotation
+                        for annotation in reversed(annotations)
+                        if annotation.kind == CommandAnnotationKind.ASSERT_OUTPUT
+                        and annotation.regex == error.asserted
+                    ),
+                    None,
+                )
+                diagnostic = self._decorate_format_assertion(
+                    diagnostic,
+                    error.output,
+                    error.cmd_idx,
+                    assertion,
+                    pipeline,
+                    command_streams,
+                    output_limits[error.cmd_idx],
+                    source_text,
+                    pipeline_start_line,
+                    command_nodes,
+                    command_names,
+                )
+            elif isinstance(error, ContainsViolationError):
+                diagnostic = self._decorate_contains_assertion(
+                    diagnostic,
+                    error,
+                    pipeline,
+                    command_streams,
+                    input_limits,
+                    output_limits,
+                    source_text,
+                    pipeline_start_line,
+                    command_nodes,
+                    command_names,
+                    used_contains_annotations,
+                )
             diagnostics.append(diagnostic)
+
+        for error in builtin_input_errors:
+            diagnostic = self._map_diagnostic(error, command_nodes, command_names)
+            diagnostics.append(
+                self._input_mismatch_evidence(
+                    diagnostic,
+                    error,
+                    input_limits[error.cmd_idx],
+                    command_names,
+                )
+            )
 
         return (
             diagnostics,
@@ -465,29 +590,264 @@ class RTAdapter:
             None,
         )
 
+    def _source_assumption_contexts(
+        self,
+        commands: Sequence[tuple[object, object]],
+        env_annotations: object,
+        source_text: str,
+        pipeline_start_line: int,
+        command_nodes: Sequence[object],
+    ) -> tuple[list[set[str]], list[CoverageEvent]]:
+        from rt.type_checking.annotations import (
+            CommandAnnotationKind,
+            EnvAnnotationKind,
+        )
+
+        contexts: list[set[str]] = [set() for _ in commands]
+        events: list[CoverageEvent] = []
+
+        for index, (invocation, annotations) in enumerate(commands):
+            command = invocation.cmd_name
+            if len(command) > 128:
+                command = "<long-command>"
+            command_line = self._line_for_command(command_nodes, index)
+            for annotation in annotations:
+                if annotation.kind not in {
+                    CommandAnnotationKind.ASSUME_INPUT,
+                    CommandAnnotationKind.ASSUME_OUTPUT,
+                }:
+                    continue
+                reason = annotation.kind.value
+                contexts[index].add(reason)
+                line = self._command_annotation_line(
+                    source_text,
+                    pipeline_start_line,
+                    command_line,
+                    annotation,
+                )
+                events.append(
+                    CoverageEvent(
+                        kind="assumed_context",
+                        line=line,
+                        command=command,
+                        message="the pipeline depends on a source-level command assumption",
+                        reason=reason,
+                    )
+                )
+
+        for name, annotations in env_annotations.items():
+            for annotation in annotations:
+                if annotation.kind not in {
+                    EnvAnnotationKind.VAR,
+                    EnvAnnotationKind.FILE,
+                }:
+                    continue
+                reason = (
+                    "variable_annotation"
+                    if annotation.kind == EnvAnnotationKind.VAR
+                    else "file_annotation"
+                )
+                for index, (invocation, _) in enumerate(commands):
+                    if not self._command_uses_environment_annotation(
+                        invocation,
+                        name,
+                        annotation.kind,
+                    ):
+                        continue
+                    contexts[index].add(reason)
+                    command = invocation.cmd_name
+                    if len(command) > 128:
+                        command = "<long-command>"
+                    line = self._environment_annotation_line(
+                        source_text,
+                        pipeline_start_line,
+                        annotation,
+                        command_nodes[index].line_number
+                        if index < len(command_nodes)
+                        else None,
+                    )
+                    events.append(
+                        CoverageEvent(
+                            kind="assumed_context",
+                            line=line,
+                            command=command,
+                            message=(
+                                "the pipeline depends on a source-level "
+                                "environment annotation"
+                            ),
+                            reason=reason,
+                        )
+                    )
+        return contexts, events
+
     @staticmethod
-    def _input_limits_by_command(
+    def _command_uses_environment_annotation(
+        invocation: object,
+        name: str,
+        annotation_kind: object,
+    ) -> bool:
+        from rt.type_checking.annotations import EnvAnnotationKind
+
+        operands = [operand.name for operand in invocation.operand_list]
+        option_arguments: list[str] = []
+        for option in invocation.flag_option_list:
+            get_arg = getattr(option, "get_arg", None)
+            if callable(get_arg):
+                argument = get_arg()
+                if isinstance(argument, str):
+                    option_arguments.append(argument)
+        values = operands + option_arguments
+        if annotation_kind == EnvAnnotationKind.FILE:
+            normalized_name = name.strip("{}$")
+            variable_pattern = re.compile(
+                rf"\$\{{{re.escape(normalized_name)}\}}"
+                rf"|\${re.escape(normalized_name)}(?![A-Za-z0-9_])"
+            )
+            return any(
+                value == name or variable_pattern.search(value) is not None
+                for value in values
+            )
+
+        normalized_name = name.strip("{}$")
+        variable_pattern = re.compile(
+            rf"\$\{{{re.escape(normalized_name)}\}}"
+            rf"|\${re.escape(normalized_name)}(?![A-Za-z0-9_])"
+        )
+        return any(variable_pattern.search(value) is not None for value in values)
+
+    @staticmethod
+    def _command_annotation_line(
+        source_text: str,
+        pipeline_start_line: int,
+        command_line: int | None,
+        annotation: object,
+    ) -> int | None:
+        from rt.shell import parser as shell_parser
+
+        lines = source_text.splitlines()
+        start = min(pipeline_start_line - 2, len(lines) - 1)
+        for index in range(start, -1, -1):
+            line = lines[index]
+            if line.strip() and not line.lstrip().startswith("#"):
+                break
+            match = shell_parser._COLON_PATTERN.match(line)
+            if match is not None:
+                kind = match.group(1)
+                left = match.group(2) or match.group(3) or match.group(4)
+                right = match.group(5) or match.group(6) or match.group(7)
+                if (
+                    kind == annotation.kind.value
+                    and left == annotation.command_str
+                    and right == annotation.regex
+                ):
+                    return index + 1
+                continue
+
+            match = shell_parser._ARROW_PATTERN.match(line)
+            if match is None:
+                continue
+            kind = match.group(1)
+            left = match.group(2) or match.group(3) or match.group(4)
+            right = match.group(5) or match.group(6) or match.group(7)
+            kind_pair = shell_parser._ARROW_KIND_MAP.get(kind)
+            if kind_pair is None:
+                continue
+            input_kind, output_kind = kind_pair
+            if annotation.kind == input_kind:
+                matches = (
+                    left == annotation.regex and right == annotation.command_str
+                )
+            elif annotation.kind == output_kind:
+                matches = (
+                    left == annotation.command_str and right == annotation.regex
+                )
+            else:
+                matches = False
+            if matches:
+                return index + 1
+        return command_line
+
+    @staticmethod
+    def _environment_annotation_line(
+        source_text: str,
+        pipeline_start_line: int,
+        annotation: object,
+        command_line: int | None,
+    ) -> int | None:
+        from rt.shell import parser as shell_parser
+
+        lines = source_text.splitlines()
+        start = min(pipeline_start_line - 2, len(lines) - 1)
+        for index in range(start, -1, -1):
+            line = lines[index]
+            if line.strip() and not line.lstrip().startswith("#"):
+                break
+            match = shell_parser._COLON_PATTERN.match(line)
+            if match is None:
+                continue
+            left = match.group(2) or match.group(3) or match.group(4)
+            right = match.group(5) or match.group(6) or match.group(7)
+            if (
+                match.group(1) == annotation.kind.value
+                and left == annotation.name
+                and right == annotation.regex
+            ):
+                return index + 1
+        return command_line
+
+    @staticmethod
+    def _evidence_limits_by_command(
+        commands: Sequence[tuple[object, object]],
         model_records: Sequence[CommandModelCoverage],
         command_types: Sequence[object],
-    ) -> list[tuple[str, ...]]:
+        assumption_contexts: Sequence[set[str]],
+    ) -> tuple[list[tuple[str, ...]], list[tuple[str, ...]]]:
         from rt.regular_types.stream_transform import Constant
 
         limits = {"unknown_input"}
-        per_command: list[tuple[str, ...]] = []
+        input_limits: list[tuple[str, ...]] = []
+        output_limits: list[tuple[str, ...]] = []
         for index, record in enumerate(model_records):
             own_limits = RTAdapter._model_evidence_limits(record)
-            per_command.append(
-                RTAdapter._ordered_evidence_limits(limits | own_limits)
+            annotations = commands[index][1]
+            assumes_input = any(
+                annotation.kind.value == "assume_input"
+                for annotation in annotations
             )
-            if index < len(command_types):
-                command_type = command_types[index]
-                if isinstance(command_type.transform, Constant):
-                    limits = set(own_limits)
-                else:
-                    limits.update(own_limits)
+            assumes_output = any(
+                annotation.kind.value == "assume_output"
+                for annotation in annotations
+            )
+            input_own_limits = set(own_limits)
+            if assumes_input:
+                input_own_limits.add("assumed_context")
+            input_limits.append(
+                RTAdapter._ordered_evidence_limits(limits | input_own_limits)
+            )
+
+            command_type = (
+                command_types[index] if index < len(command_types) else None
+            )
+            output_own_limits = set(own_limits)
+            if assumes_output or assumption_contexts[index] & {
+                "variable_annotation",
+                "file_annotation",
+            }:
+                output_own_limits.add("assumed_context")
+            if assumes_input and (
+                command_type is None
+                or not isinstance(command_type.transform, Constant)
+            ):
+                output_own_limits.add("assumed_context")
+
+            if command_type is not None and isinstance(
+                command_type.transform, Constant
+            ):
+                limits = set(output_own_limits)
             else:
-                limits.update(own_limits)
-        return per_command
+                limits.update(output_own_limits)
+            output_limits.append(RTAdapter._ordered_evidence_limits(limits))
+        return input_limits, output_limits
 
     @staticmethod
     def _model_evidence_limits(record: CommandModelCoverage) -> set[str]:
@@ -537,6 +897,201 @@ class RTAdapter:
             and actual.automaton.run(witness)
             and not expected.automaton.run(witness)
         )
+        if not witness_valid and "unverified_model" not in evidence_limits:
+            evidence_limits = RTAdapter._ordered_evidence_limits(
+                set(evidence_limits) | {"unverified_model"}
+            )
+        command_index = diagnostic.command_index
+        producer = command_names[command_index - 1] if command_index > 0 else None
+        consumer = (
+            command_names[command_index]
+            if 0 <= command_index < len(command_names)
+            else diagnostic.command
+        )
+        return replace(
+            diagnostic,
+            model_basis=(
+                "fallback" if "model_fallback" in evidence_limits else "modeled"
+            ),
+            evidence=(
+                "contract" if witness_valid and not evidence_limits else "potential"
+            ),
+            evidence_limits=evidence_limits,
+            producer=producer,
+            consumer=consumer,
+        )
+
+    def _decorate_format_assertion(
+        self,
+        diagnostic: EngineDiagnostic,
+        actual: object,
+        command_index: int,
+        annotation: object | None,
+        pipeline: object,
+        command_streams: dict[int, tuple[object, object]],
+        evidence_limits: tuple[str, ...],
+        source_text: str,
+        pipeline_start_line: int,
+        command_nodes: Sequence[object],
+        command_names: Sequence[str],
+    ) -> EngineDiagnostic:
+        invocation, _ = pipeline.commands[command_index]
+        streams = command_streams.get(id(invocation))
+        expected = None
+        line = diagnostic.line
+        if annotation is not None:
+            line = self._command_annotation_line(
+                source_text,
+                pipeline_start_line,
+                self._line_for_command(command_nodes, command_index),
+                annotation,
+            )
+            if streams is not None:
+                try:
+                    from rt.regular_types.database.resolver import (
+                        build_command_env,
+                        resolve_annotation_pattern,
+                    )
+
+                    expected = resolve_annotation_pattern(
+                        annotation.regex,
+                        build_command_env(invocation, pipeline.env),
+                        input=streams[0],
+                    )
+                except Exception:
+                    expected = None
+        if expected is None:
+            evidence_limits = self._ordered_evidence_limits(
+                set(evidence_limits) | {"unverified_model"}
+            )
+        return self._assertion_evidence(
+            replace(diagnostic, line=line),
+            actual,
+            expected,
+            diagnostic.witness or "",
+            evidence_limits,
+            command_names,
+        )
+
+    def _decorate_contains_assertion(
+        self,
+        diagnostic: EngineDiagnostic,
+        error: object,
+        pipeline: object,
+        command_streams: dict[int, tuple[object, object]],
+        input_limits: Sequence[tuple[str, ...]],
+        output_limits: Sequence[tuple[str, ...]],
+        source_text: str,
+        pipeline_start_line: int,
+        command_nodes: Sequence[object],
+        command_names: Sequence[str],
+        used_annotations: dict[int, set[int]],
+    ) -> EngineDiagnostic:
+        from rt.type_checking.annotations import CommandAnnotationKind
+
+        command_index = error.cmd_idx
+        invocation, annotations = pipeline.commands[command_index]
+        streams = command_streams.get(id(invocation))
+        candidates = [
+            annotation
+            for annotation in annotations
+            if annotation.regex == error.pattern
+            and annotation.kind
+            in {
+                CommandAnnotationKind.ASSERT_INPUT_CONTAINS,
+                CommandAnnotationKind.ASSERT_OUTPUT_CONTAINS,
+            }
+        ]
+        used = used_annotations.setdefault(command_index, set())
+        selected = None
+        for annotation in candidates:
+            if streams is None:
+                continue
+            candidate_stream = (
+                streams[0]
+                if annotation.kind == CommandAnnotationKind.ASSERT_INPUT_CONTAINS
+                else streams[1]
+            )
+            if candidate_stream is error.stream and id(annotation) not in used:
+                selected = annotation
+                break
+        if selected is None:
+            selected = next(
+                (annotation for annotation in candidates if id(annotation) not in used),
+                candidates[0] if candidates else None,
+            )
+
+        line = diagnostic.line
+        expected = None
+        if selected is not None:
+            used.add(id(selected))
+            line = self._command_annotation_line(
+                source_text,
+                pipeline_start_line,
+                self._line_for_command(command_nodes, command_index),
+                selected,
+            )
+            if streams is not None:
+                try:
+                    from rt.regular_types.database.resolver import (
+                        build_command_env,
+                        resolve_annotation_pattern,
+                    )
+
+                    expected = resolve_annotation_pattern(
+                        selected.regex,
+                        build_command_env(invocation, pipeline.env),
+                        input=streams[0],
+                    )
+                except Exception:
+                    expected = None
+
+        if selected is None:
+            evidence_limits = self._ordered_evidence_limits(
+                set(input_limits[command_index])
+                | set(output_limits[command_index])
+                | {"unverified_model"}
+            )
+        elif selected.kind == CommandAnnotationKind.ASSERT_INPUT_CONTAINS:
+            evidence_limits = input_limits[command_index]
+        else:
+            evidence_limits = output_limits[command_index]
+        if expected is None:
+            evidence_limits = self._ordered_evidence_limits(
+                set(evidence_limits) | {"unverified_model"}
+            )
+        return self._assertion_evidence(
+            replace(diagnostic, line=line),
+            error.stream,
+            expected,
+            error.witness,
+            evidence_limits,
+            command_names,
+            expected_contains_actual=True,
+        )
+
+    @staticmethod
+    def _assertion_evidence(
+        diagnostic: EngineDiagnostic,
+        actual: object,
+        expected: object | None,
+        witness: str,
+        evidence_limits: tuple[str, ...],
+        command_names: Sequence[str],
+        expected_contains_actual: bool = False,
+    ) -> EngineDiagnostic:
+        if expected_contains_actual:
+            witness_valid = bool(
+                expected is not None
+                and expected.automaton.run(witness)
+                and not actual.automaton.run(witness)
+            )
+        else:
+            witness_valid = bool(
+                expected is not None
+                and actual.automaton.run(witness)
+                and not expected.automaton.run(witness)
+            )
         if not witness_valid and "unverified_model" not in evidence_limits:
             evidence_limits = RTAdapter._ordered_evidence_limits(
                 set(evidence_limits) | {"unverified_model"}
@@ -754,14 +1309,63 @@ class RTAdapter:
 
     @staticmethod
     @contextmanager
-    def _track_command_types(command_types: list[object]) -> Iterator[None]:
+    def _track_command_types(
+        command_types: list[object],
+        command_streams: dict[int, tuple[object, object]],
+    ) -> Iterator[None]:
         from rt.regular_types.database import registry
+        from rt.regular_types.database.resolver import (
+            build_command_env,
+            resolve_annotation_pattern,
+        )
+        from rt.type_checking.annotations import CommandAnnotationKind
 
         with _MODEL_RESOLUTION_LOCK:
             original_get_type = registry.get_type
 
             def tracked_get_type(*args: object, **kwargs: object) -> object:
                 command_type = original_get_type(*args, **kwargs)
+                invocation = args[0] if args else kwargs["invocation"]
+                annotations = args[1] if len(args) > 1 else kwargs.get(
+                    "user_annotations", ()
+                )
+                env_annotations = args[2] if len(args) > 2 else kwargs.get(
+                    "env_annotations"
+                )
+                output_assumption = next(
+                    (
+                        annotation
+                        for annotation in reversed(annotations or ())
+                        if annotation.kind == CommandAnnotationKind.ASSUME_OUTPUT
+                    ),
+                    None,
+                )
+                original_apply = command_type.apply
+
+                def tracked_apply(
+                    input_stream: object,
+                    holes: object,
+                    *,
+                    original: object = original_apply,
+                    current_invocation: object = invocation,
+                    assumption: object | None = output_assumption,
+                    current_env: object = env_annotations,
+                ) -> object:
+                    if assumption is None:
+                        output_stream = original(input_stream, holes)
+                    else:
+                        output_stream = resolve_annotation_pattern(
+                            assumption.regex,
+                            build_command_env(current_invocation, current_env),
+                            input=input_stream,
+                        )
+                    command_streams[id(current_invocation)] = (
+                        input_stream,
+                        output_stream,
+                    )
+                    return output_stream
+
+                object.__setattr__(command_type, "apply", tracked_apply)
                 command_types.append(command_type)
                 return command_type
 
