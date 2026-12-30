@@ -33,7 +33,7 @@ def test_worker_handshake_and_sequential_requests(tmp_path: Path) -> None:
         assert ready["type"] == "ready"
         assert ready["rt_revision"].startswith("76d4e58b")
         assert ready["engine_build_id"]
-        assert ready["model_profile"] == "rt-stream-0.1.0-byte-0-255-no-lf-v1"
+        assert ready["model_profile"] == "rt-stream-0.1.0-byte-0-255-no-lf-v2"
         assert first_result.path == "first.sh"
         assert first_result.status.value == "checked"
         assert first_result.diagnostics == ()

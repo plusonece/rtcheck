@@ -138,12 +138,16 @@ def test_model_provenance_distinguishes_coverage_and_redacts_operand_values(
             StreamType.from_pattern("other-token"), {}
         )
         expected_echo = StreamType.from_pattern("safe-token")
+        any_record = StreamType.from_pattern(".*")
+        literal_with_n = StreamType.from_pattern("input")
         results["reference_model_check"] = {
             "echo_exact": echo_type.is_subtype(expected_echo)
             and expected_echo.is_subtype(echo_type),
             "grep_exact_for_text_records": grep_output.is_subtype(expected_echo)
             and expected_echo.is_subtype(grep_output),
             "grep_no_match_is_empty": no_match_output.is_empty(),
+            "literal_n_is_preserved": literal_with_n.automaton.run("input"),
+            "single_line_profile_rejects_lf": not any_record.automaton.run("a\\nb"),
         }
 
         registry._populate_cache()
@@ -201,6 +205,8 @@ def test_model_provenance_distinguishes_coverage_and_redacts_operand_values(
         "echo_exact": True,
         "grep_exact_for_text_records": True,
         "grep_no_match_is_empty": True,
+        "literal_n_is_preserved": True,
+        "single_line_profile_rejects_lf": True,
     }
 
     supported = results["supported.sh"]

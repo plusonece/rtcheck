@@ -25,7 +25,7 @@
     "platform_validated": "linux-x86_64"
   },
   "model_profile": {
-    "id": "rt-stream-0.1.0-byte-0-255-no-lf-v1",
+    "id": "rt-stream-0.1.0-byte-0-255-no-lf-v2",
     "alphabet": "byte values 0 through 255",
     "line_feed_in_stream_type": false
   },

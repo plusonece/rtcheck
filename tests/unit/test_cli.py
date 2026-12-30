@@ -28,7 +28,7 @@ def test_version_is_available_without_the_analysis_engine(
     assert main(["--version"]) == 0
     version = capsys.readouterr().out.strip()
     assert version.startswith("rtcheck 0.1.0 (RT 0.1.0 @ 76d4e58bf7ab")
-    assert "model rt-stream-0.1.0-byte-0-255-no-lf-v1" in version
+    assert "model rt-stream-0.1.0-byte-0-255-no-lf-v2" in version
 
 
 def test_version_does_not_import_the_analysis_engine() -> None:

@@ -849,9 +849,15 @@ class RTAdapter:
 
     @staticmethod
     def _install_raw_witness_patch() -> None:
-        from rt.constants import NO_NEWLINE_AUTOMATON
+        import rt.constants as rt_constants
+        import rt.regular_types.stream_type as stream_type_module
+        from rt.java_api import RegExp
         from rt.regex import PosixClass
         from rt.regular_types.stream_type import StreamType
+
+        corrected_no_newline = RegExp(f"[^{chr(10)}]*").toAutomaton()
+        rt_constants.NO_NEWLINE_AUTOMATON = corrected_no_newline
+        stream_type_module.NO_NEWLINE_AUTOMATON = corrected_no_newline
 
         if getattr(StreamType.is_subtype, "_rtcheck_raw_witness", False):
             return
@@ -872,7 +878,7 @@ class RTAdapter:
                 PosixClass.PRINT.to_automaton()
             )
             single_line_difference = printable_difference.intersection(
-                NO_NEWLINE_AUTOMATON
+                corrected_no_newline
             )
             if not single_line_difference.isEmpty():
                 witness = single_line_difference.getShortestExample(True)
