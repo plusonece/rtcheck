@@ -4,7 +4,7 @@
     "model_profile": "rt-stream-0.1.0-byte-0-255-no-lf-v2",
     "rt_revision": "76d4e58bf7ab1a5cafa1f30be1f41e6f73bad58d"
   },
-  "measured_at_utc": "2026-12-30T03:44:12.134015+00:00",
+  "measured_at_utc": "2026-12-30T03:53:20.639874+00:00",
   "method": {
     "execution_path": "discovery + run_scan_plan + isolated RT worker",
     "memory_sampling_interval_ms": 10,
@@ -25,66 +25,66 @@
       "checked_pipelines_min": 1,
       "failed_files_total": 0,
       "files": 1,
-      "peak_rss_bytes_max": 192262144,
+      "peak_rss_bytes_max": 194584576,
       "repetitions": 3,
       "runs": [
         {
-          "analysis_ms": 67.14104703860357,
+          "analysis_ms": 106.05223500169814,
           "checked_pipelines": 1,
-          "discovery_ms": 0.2920620026998222,
-          "end_to_end_ms": 349.692166026216,
+          "discovery_ms": 0.3751789918169379,
+          "end_to_end_ms": 461.07266697799787,
           "failed_files": 0,
           "files": 1,
-          "peak_rss_bytes": 191193088,
+          "peak_rss_bytes": 189804544,
           "timeouts": 0,
           "worker_crashes": 0,
-          "worker_ready_ms": 282.2590569849126,
+          "worker_ready_ms": 354.6452529844828,
           "worker_restarts": 0
         },
         {
-          "analysis_ms": 99.47447100421414,
+          "analysis_ms": 63.748407003004104,
           "checked_pipelines": 1,
-          "discovery_ms": 0.2873129560612142,
-          "end_to_end_ms": 377.800200949423,
+          "discovery_ms": 0.3656809567473829,
+          "end_to_end_ms": 360.2005220018327,
           "failed_files": 0,
           "files": 1,
-          "peak_rss_bytes": 192262144,
+          "peak_rss_bytes": 193835008,
           "timeouts": 0,
           "worker_crashes": 0,
-          "worker_ready_ms": 278.03841698914766,
+          "worker_ready_ms": 296.08643404208124,
           "worker_restarts": 0
         },
         {
-          "analysis_ms": 96.66426404146478,
+          "analysis_ms": 63.04435199126601,
           "checked_pipelines": 1,
-          "discovery_ms": 0.2742540091276169,
-          "end_to_end_ms": 367.1055100276135,
+          "discovery_ms": 0.2552639925852418,
+          "end_to_end_ms": 329.09270899835974,
           "failed_files": 0,
           "files": 1,
-          "peak_rss_bytes": 192208896,
+          "peak_rss_bytes": 194584576,
           "timeouts": 0,
           "worker_crashes": 0,
-          "worker_ready_ms": 270.1669919770211,
+          "worker_ready_ms": 265.7930930145085,
           "worker_restarts": 0
         }
       ],
       "timeouts_total": 0,
       "timings_ms": {
         "analysis_ms": {
-          "p50": 96.66426404146478,
-          "p95": 99.47447100421414
+          "p50": 63.748407003004104,
+          "p95": 106.05223500169814
         },
         "discovery_ms": {
-          "p50": 0.2873129560612142,
-          "p95": 0.2920620026998222
+          "p50": 0.3656809567473829,
+          "p95": 0.3751789918169379
         },
         "end_to_end_ms": {
-          "p50": 367.1055100276135,
-          "p95": 377.800200949423
+          "p50": 360.2005220018327,
+          "p95": 461.07266697799787
         },
         "worker_ready_ms": {
-          "p50": 278.03841698914766,
-          "p95": 282.2590569849126
+          "p50": 296.08643404208124,
+          "p95": 354.6452529844828
         }
       },
       "typical_commit_sample": false,
@@ -95,66 +95,66 @@
       "checked_pipelines_min": 100,
       "failed_files_total": 0,
       "files": 100,
-      "peak_rss_bytes_max": 196108288,
+      "peak_rss_bytes_max": 192942080,
       "repetitions": 3,
       "runs": [
         {
-          "analysis_ms": 255.03201404353604,
+          "analysis_ms": 258.67062504403293,
           "checked_pipelines": 100,
-          "discovery_ms": 5.324792000465095,
-          "end_to_end_ms": 541.8239930295385,
+          "discovery_ms": 5.25844597723335,
+          "end_to_end_ms": 533.7387190083973,
           "failed_files": 0,
           "files": 100,
-          "peak_rss_bytes": 196108288,
+          "peak_rss_bytes": 192557056,
           "timeouts": 0,
           "worker_crashes": 0,
-          "worker_ready_ms": 281.4671869855374,
+          "worker_ready_ms": 269.80964798713103,
           "worker_restarts": 0
         },
         {
-          "analysis_ms": 257.38276401534677,
+          "analysis_ms": 250.88685099035501,
           "checked_pipelines": 100,
-          "discovery_ms": 5.2630549762398005,
-          "end_to_end_ms": 537.6354199834168,
+          "discovery_ms": 5.009117012377828,
+          "end_to_end_ms": 518.3991249650717,
           "failed_files": 0,
           "files": 100,
-          "peak_rss_bytes": 194162688,
+          "peak_rss_bytes": 192942080,
           "timeouts": 0,
           "worker_crashes": 0,
-          "worker_ready_ms": 274.98960099183023,
+          "worker_ready_ms": 262.50315696233884,
           "worker_restarts": 0
         },
         {
-          "analysis_ms": 263.35581293096766,
+          "analysis_ms": 263.5954550933093,
           "checked_pipelines": 100,
-          "discovery_ms": 5.545619991607964,
-          "end_to_end_ms": 543.3674609521404,
+          "discovery_ms": 5.120721005368978,
+          "end_to_end_ms": 535.7297950540669,
           "failed_files": 0,
           "files": 100,
-          "peak_rss_bytes": 192598016,
+          "peak_rss_bytes": 189841408,
           "timeouts": 0,
           "worker_crashes": 0,
-          "worker_ready_ms": 274.46602802956477,
+          "worker_ready_ms": 267.01361895538867,
           "worker_restarts": 0
         }
       ],
       "timeouts_total": 0,
       "timings_ms": {
         "analysis_ms": {
-          "p50": 257.38276401534677,
-          "p95": 263.35581293096766
+          "p50": 258.67062504403293,
+          "p95": 263.5954550933093
         },
         "discovery_ms": {
-          "p50": 5.324792000465095,
-          "p95": 5.545619991607964
+          "p50": 5.120721005368978,
+          "p95": 5.25844597723335
         },
         "end_to_end_ms": {
-          "p50": 541.8239930295385,
-          "p95": 543.3674609521404
+          "p50": 533.7387190083973,
+          "p95": 535.7297950540669
         },
         "worker_ready_ms": {
-          "p50": 274.98960099183023,
-          "p95": 281.4671869855374
+          "p50": 267.01361895538867,
+          "p95": 269.80964798713103
         }
       },
       "typical_commit_sample": false,
@@ -165,66 +165,66 @@
       "checked_pipelines_min": 1000,
       "failed_files_total": 0,
       "files": 1000,
-      "peak_rss_bytes_max": 242528256,
+      "peak_rss_bytes_max": 233836544,
       "repetitions": 3,
       "runs": [
         {
-          "analysis_ms": 1518.1418069987558,
+          "analysis_ms": 1455.2062409929931,
           "checked_pipelines": 1000,
-          "discovery_ms": 53.758441004902124,
-          "end_to_end_ms": 1848.9081870066002,
+          "discovery_ms": 49.445297045167536,
+          "end_to_end_ms": 1769.456832029391,
           "failed_files": 0,
           "files": 1000,
-          "peak_rss_bytes": 226246656,
+          "peak_rss_bytes": 224112640,
           "timeouts": 0,
           "worker_crashes": 0,
-          "worker_ready_ms": 277.0079390029423,
+          "worker_ready_ms": 264.8052939912304,
           "worker_restarts": 0
         },
         {
-          "analysis_ms": 1531.0378809808753,
+          "analysis_ms": 1463.2869170163758,
           "checked_pipelines": 1000,
-          "discovery_ms": 50.790337030775845,
-          "end_to_end_ms": 1860.64674903173,
+          "discovery_ms": 49.163913005031645,
+          "end_to_end_ms": 1780.9307560091838,
           "failed_files": 0,
           "files": 1000,
-          "peak_rss_bytes": 235642880,
+          "peak_rss_bytes": 233836544,
           "timeouts": 0,
           "worker_crashes": 0,
-          "worker_ready_ms": 278.8185310200788,
+          "worker_ready_ms": 268.47992598777637,
           "worker_restarts": 0
         },
         {
-          "analysis_ms": 1558.3589909947477,
+          "analysis_ms": 1465.9061199636199,
           "checked_pipelines": 1000,
-          "discovery_ms": 50.36175000714138,
-          "end_to_end_ms": 1883.0016650026664,
+          "discovery_ms": 49.14610704872757,
+          "end_to_end_ms": 1779.0917500387877,
           "failed_files": 0,
           "files": 1000,
-          "peak_rss_bytes": 242528256,
+          "peak_rss_bytes": 225968128,
           "timeouts": 0,
           "worker_crashes": 0,
-          "worker_ready_ms": 274.2809240007773,
+          "worker_ready_ms": 264.0395230264403,
           "worker_restarts": 0
         }
       ],
       "timeouts_total": 0,
       "timings_ms": {
         "analysis_ms": {
-          "p50": 1531.0378809808753,
-          "p95": 1558.3589909947477
+          "p50": 1463.2869170163758,
+          "p95": 1465.9061199636199
         },
         "discovery_ms": {
-          "p50": 50.790337030775845,
-          "p95": 53.758441004902124
+          "p50": 49.163913005031645,
+          "p95": 49.445297045167536
         },
         "end_to_end_ms": {
-          "p50": 1860.64674903173,
-          "p95": 1883.0016650026664
+          "p50": 1779.0917500387877,
+          "p95": 1780.9307560091838
         },
         "worker_ready_ms": {
-          "p50": 277.0079390029423,
-          "p95": 278.8185310200788
+          "p50": 264.8052939912304,
+          "p95": 268.47992598777637
         }
       },
       "typical_commit_sample": false,
@@ -235,66 +235,66 @@
       "checked_pipelines_min": 20,
       "failed_files_total": 0,
       "files": 20,
-      "peak_rss_bytes_max": 199184384,
+      "peak_rss_bytes_max": 200798208,
       "repetitions": 3,
       "runs": [
         {
-          "analysis_ms": 100.32816202146932,
+          "analysis_ms": 97.62734500691295,
           "checked_pipelines": 20,
-          "discovery_ms": 1.2418580008670688,
-          "end_to_end_ms": 379.35454602120444,
+          "discovery_ms": 1.1742160422727466,
+          "end_to_end_ms": 366.8077860493213,
           "failed_files": 0,
           "files": 20,
-          "peak_rss_bytes": 196644864,
+          "peak_rss_bytes": 198672384,
           "timeouts": 0,
           "worker_crashes": 0,
-          "worker_ready_ms": 277.78452599886805,
+          "worker_ready_ms": 268.0062250001356,
           "worker_restarts": 0
         },
         {
-          "analysis_ms": 100.87073396425694,
+          "analysis_ms": 94.32553296210244,
           "checked_pipelines": 20,
-          "discovery_ms": 1.2335479841567576,
-          "end_to_end_ms": 378.91289294930175,
+          "discovery_ms": 1.2347670271992683,
+          "end_to_end_ms": 363.38368902215734,
           "failed_files": 0,
           "files": 20,
-          "peak_rss_bytes": 199184384,
+          "peak_rss_bytes": 200798208,
           "timeouts": 0,
           "worker_crashes": 0,
-          "worker_ready_ms": 276.80861100088805,
+          "worker_ready_ms": 267.82338903285563,
           "worker_restarts": 0
         },
         {
-          "analysis_ms": 103.0006599612534,
+          "analysis_ms": 97.02777303755283,
           "checked_pipelines": 20,
-          "discovery_ms": 1.2561059556901455,
-          "end_to_end_ms": 386.05299696791917,
+          "discovery_ms": 1.2062720488756895,
+          "end_to_end_ms": 365.1800400693901,
           "failed_files": 0,
           "files": 20,
-          "peak_rss_bytes": 197521408,
+          "peak_rss_bytes": 197132288,
           "timeouts": 0,
           "worker_crashes": 0,
-          "worker_ready_ms": 281.7962310509756,
+          "worker_ready_ms": 266.94599498296157,
           "worker_restarts": 0
         }
       ],
       "timeouts_total": 0,
       "timings_ms": {
         "analysis_ms": {
-          "p50": 100.87073396425694,
-          "p95": 103.0006599612534
+          "p50": 97.02777303755283,
+          "p95": 97.62734500691295
         },
         "discovery_ms": {
-          "p50": 1.2418580008670688,
-          "p95": 1.2561059556901455
+          "p50": 1.2062720488756895,
+          "p95": 1.2347670271992683
         },
         "end_to_end_ms": {
-          "p50": 379.35454602120444,
-          "p95": 386.05299696791917
+          "p50": 365.1800400693901,
+          "p95": 366.8077860493213
         },
         "worker_ready_ms": {
-          "p50": 277.78452599886805,
-          "p95": 281.7962310509756
+          "p50": 267.82338903285563,
+          "p95": 268.0062250001356
         }
       },
       "typical_commit_sample": true,
@@ -303,6 +303,6 @@
     }
   ],
   "schema_version": 1,
-  "source_commit": "896b7e0445de9ae218e5bca0373baf3eab30885b",
+  "source_commit": "081101c9b9f993cc59dac578a5f8a136b917841a",
   "source_dirty": false
 }
