@@ -191,15 +191,8 @@
         "witness"
       ],
       "properties": {
-        "rule_id": { "enum": ["RTC001", "RTC002", "RTC003"] },
-        "kind": {
-          "enum": [
-            "input_mismatch",
-            "assertion_violation",
-            "contains_violation",
-            "heuristic_violation"
-          ]
-        },
+        "rule_id": { "type": ["string", "null"] },
+        "kind": { "type": "string", "minLength": 1 },
         "severity": { "enum": ["error", "warning"] },
         "command": { "type": "string" },
         "command_index": { "type": "integer", "minimum": 0 },

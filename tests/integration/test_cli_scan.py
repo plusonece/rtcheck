@@ -398,6 +398,38 @@ def test_json_v1_summary_preserves_file_and_pipeline_count_invariants(
     report_validator().validate(output)
 
 
+def test_json_v1_schema_preserves_unknown_diagnostic_and_error_codes(
+    tmp_path: Path,
+) -> None:
+    report = ScanReport(
+        files=(
+            ScanResult(
+                path="future.sh",
+                status=FileStatus.CHECKED,
+                pipelines_found=1,
+                pipelines_checked=1,
+                diagnostics=(
+                    EngineDiagnostic(
+                        kind="future_diagnostic_kind",
+                        command_index=0,
+                        command="future",
+                        line=None,
+                        message="future rule output",
+                    ),
+                ),
+            ),
+        ),
+        run_errors=(RunError("future_runtime_code", "future error", None),),
+    )
+
+    output = json.loads(render_json(report, EffectiveConfig(), tmp_path, None, 2))
+
+    assert output["files"][0]["diagnostics"][0]["rule_id"] is None
+    assert output["files"][0]["diagnostics"][0]["kind"] == "future_diagnostic_kind"
+    assert output["run_errors"][0]["code"] == "future_runtime_code"
+    report_validator().validate(output)
+
+
 def test_c21_quality_corpus_matches_hashes_ground_truth_and_denominators() -> None:
     repository = Path(__file__).parents[2]
     manifest_path = repository / "tests" / "corpus" / "manifest.json"
