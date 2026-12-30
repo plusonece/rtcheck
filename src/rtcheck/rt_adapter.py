@@ -59,6 +59,7 @@ def _independent_heuristics() -> tuple[type, ...]:
         NoIgnoredInput,
         NoUselessComposition,
     )
+    from rt.regular_types.stream_transform import Input, StreamTransform
 
     class ReviewedNoIgnoredInput(NoIgnoredInput):
         @staticmethod
@@ -68,7 +69,23 @@ def _independent_heuristics() -> tuple[type, ...]:
                 and NoIgnoredInput.is_violated(ctx)
             )
 
-    return (ReviewedNoIgnoredInput, NoUselessComposition)
+    def depends_on_stdin(transform: StreamTransform) -> bool:
+        if isinstance(transform, Input):
+            return True
+        return any(
+            depends_on_stdin(value)
+            for value in vars(transform).values()
+            if isinstance(value, StreamTransform)
+        )
+
+    class ReviewedNoUselessComposition(NoUselessComposition):
+        @staticmethod
+        def is_violated(ctx: Context) -> bool:
+            return depends_on_stdin(ctx.typ.transform) and (
+                NoUselessComposition.is_violated(ctx)
+            )
+
+    return (ReviewedNoIgnoredInput, ReviewedNoUselessComposition)
 
 
 class RTAdapter:

@@ -52,6 +52,7 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
             "echo absent | grep -F needle\n"
         ),
         "unchanged-grep.sh": "echo match | grep -F match\n",
+        "variable-output-noop.sh": 'echo "$PAYLOAD" | grep -F token\n',
         "input-assertion.sh": (
             '# @assert_input "echo abc" : "def"\n'
             "echo abc | echo done\n"
@@ -279,6 +280,9 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
     assert unchanged_grep["diagnostics"][0]["message"] == (
         "'grep' does not transform its input"
     )
+
+    variable_output_noop = results["variable-output-noop.sh"]
+    assert variable_output_noop["diagnostics"] == []
 
     input_assertion = results["input-assertion.sh"]["diagnostics"][0]
     assert input_assertion["kind"] == "assertion_violation"
