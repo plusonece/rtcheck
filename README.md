@@ -13,6 +13,7 @@ uv sync --locked --extra dev
 uv run rtcheck --help
 uv run rtcheck deploy.sh
 uv run rtcheck --format json ./scripts
+uv run rtcheck --format github ./scripts
 ```
 
 ## Planned integrations
@@ -32,4 +33,4 @@ rtcheck init --pre-commit
 
 ## Project status
 
-The CLI and a Linux offline installation candidate are under development. Pre-commit and GitHub Actions are not implemented yet. Mismatch diagnostics currently use warning severity while evidence-based default blocking is being built. No public release or project license has been published yet.
+The command-line interface supports text, JSON V1, and GitHub workflow annotation output. Verified contract violations block by default; potential conflicts and heuristic hints are warnings. Linux offline installation is under development. Pre-commit and GitHub Actions integrations are still planned. No public release or project license has been published yet.

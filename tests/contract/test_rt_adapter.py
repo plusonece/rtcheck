@@ -44,7 +44,7 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
             "echo abc | echo done\n"
         ),
         "heuristic-with-assertion.sh": (
-            '# @assert_output "echo done" : "different"\n'
+            '\u2003 # @assert_output "echo done" : "different"\n'
             "echo abc | echo done\n"
         ),
         "empty-output-contains-assertion.sh": (
@@ -254,6 +254,8 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
     assert heuristic_with_assertion["diagnostics"][0]["evidence"] == "heuristic"
     assert heuristic_with_assertion["diagnostics"][0]["command"] == "echo"
     assert heuristic_with_assertion["diagnostics"][1]["line"] == 1
+    assert heuristic_with_assertion["diagnostics"][0]["column"] is None
+    assert heuristic_with_assertion["diagnostics"][1]["column"] == 3
     assert [
         item
         for item in heuristic_with_assertion["diagnostics"]

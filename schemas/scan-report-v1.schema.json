@@ -1,0 +1,372 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/plusonece/rtcheck/blob/main/schemas/scan-report-v1.schema.json",
+  "title": "RTCheck Scan Report V1",
+  "description": "Stable JSON output for successful, blocking, partial, failed, and interrupted RTCheck scans.",
+  "oneOf": [
+    { "$ref": "#/$defs/scanReport" },
+    { "$ref": "#/$defs/configErrorReport" }
+  ],
+  "$defs": {
+    "nullablePositiveInteger": {
+      "anyOf": [
+        { "type": "integer", "minimum": 1 },
+        { "type": "null" }
+      ]
+    },
+    "nullableNonNegativeInteger": {
+      "anyOf": [
+        { "type": "integer", "minimum": 0 },
+        { "type": "null" }
+      ]
+    },
+    "scanReport": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "tool",
+        "config_source",
+        "effective_config",
+        "files",
+        "run_errors",
+        "summary",
+        "exit_code"
+      ],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "tool": {
+          "type": "object",
+          "required": [
+            "name",
+            "version",
+            "rt_revision",
+            "engine_build_id",
+            "model_revision",
+            "model_profile"
+          ],
+          "properties": {
+            "name": { "const": "rtcheck" },
+            "version": { "type": "string", "minLength": 1 },
+            "rt_revision": { "type": "string", "minLength": 1 },
+            "engine_build_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "model_revision": { "type": "string", "minLength": 1 },
+            "model_profile": { "type": "string", "minLength": 1 }
+          },
+          "additionalProperties": true
+        },
+        "config_source": { "type": ["string", "null"] },
+        "effective_config": {
+          "type": "object",
+          "required": [
+            "exclude",
+            "fail_on",
+            "fail_on_incomplete",
+            "require_checked_pipeline",
+            "concretize",
+            "timeout_seconds",
+            "scan_timeout_seconds",
+            "rules"
+          ],
+          "properties": {
+            "exclude": { "type": "array", "items": { "type": "string" } },
+            "fail_on": { "enum": ["none", "error", "warning"] },
+            "fail_on_incomplete": { "type": "boolean" },
+            "require_checked_pipeline": { "type": "boolean" },
+            "concretize": { "type": "boolean" },
+            "timeout_seconds": { "type": "integer", "minimum": 1 },
+            "scan_timeout_seconds": { "type": "integer", "minimum": 1 },
+            "rules": {
+              "type": "object",
+              "propertyNames": { "enum": ["RTC001", "RTC002", "RTC003"] },
+              "additionalProperties": { "enum": ["error", "warning", "off"] }
+            }
+          },
+          "additionalProperties": true
+        },
+        "files": { "type": "array", "items": { "$ref": "#/$defs/fileResult" } },
+        "run_errors": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/runError" }
+        },
+        "summary": { "$ref": "#/$defs/summary" },
+        "exit_code": { "enum": [0, 1, 2, 130, 143] }
+      },
+      "additionalProperties": true
+    },
+    "configErrorReport": {
+      "type": "object",
+      "required": ["schema_version", "files", "run_errors", "exit_code"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "files": { "type": "array", "maxItems": 0 },
+        "run_errors": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["code", "message", "path"],
+            "properties": {
+              "code": { "const": "config_error" },
+              "message": { "type": "string" },
+              "path": { "type": "null" }
+            },
+            "additionalProperties": true
+          }
+        },
+        "exit_code": { "const": 2 }
+      },
+      "not": { "required": ["tool"] },
+      "additionalProperties": true
+    },
+    "fileResult": {
+      "type": "object",
+      "required": [
+        "path",
+        "status",
+        "pipelines_found",
+        "pipelines_checked",
+        "diagnostics",
+        "coverage_events",
+        "model_coverage",
+        "model_coverage_omitted",
+        "failure",
+        "environment_dependent"
+      ],
+      "properties": {
+        "path": { "type": "string" },
+        "status": { "enum": ["checked", "partial", "no_pipeline", "failed"] },
+        "pipelines_found": { "$ref": "#/$defs/nullableNonNegativeInteger" },
+        "pipelines_checked": { "$ref": "#/$defs/nullableNonNegativeInteger" },
+        "diagnostics": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/diagnostic" }
+        },
+        "coverage_events": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/coverageEvent" }
+        },
+        "model_coverage": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/modelCoverage" }
+        },
+        "model_coverage_omitted": { "type": "integer", "minimum": 0 },
+        "failure": {
+          "anyOf": [
+            { "$ref": "#/$defs/fileFailure" },
+            { "type": "null" }
+          ]
+        },
+        "environment_dependent": { "type": "boolean" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "failed" } } },
+          "then": { "properties": { "failure": { "$ref": "#/$defs/fileFailure" } } },
+          "else": { "properties": { "failure": { "type": "null" } } }
+        }
+      ],
+      "additionalProperties": true
+    },
+    "diagnostic": {
+      "type": "object",
+      "required": [
+        "rule_id",
+        "kind",
+        "severity",
+        "command",
+        "command_index",
+        "model_basis",
+        "evidence",
+        "evidence_limits",
+        "producer",
+        "consumer",
+        "line",
+        "column",
+        "message",
+        "actual_type",
+        "expected_type",
+        "witness"
+      ],
+      "properties": {
+        "rule_id": { "enum": ["RTC001", "RTC002", "RTC003"] },
+        "kind": {
+          "enum": [
+            "input_mismatch",
+            "assertion_violation",
+            "contains_violation",
+            "heuristic_violation"
+          ]
+        },
+        "severity": { "enum": ["error", "warning"] },
+        "command": { "type": "string" },
+        "command_index": { "type": "integer", "minimum": 0 },
+        "model_basis": { "enum": ["modeled", "fallback"] },
+        "evidence": { "enum": ["contract", "potential", "heuristic"] },
+        "evidence_limits": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "unknown_input",
+              "model_approximation",
+              "model_fallback",
+              "assumed_context",
+              "unverified_model"
+            ]
+          }
+        },
+        "producer": { "type": ["string", "null"] },
+        "consumer": { "type": ["string", "null"] },
+        "line": { "$ref": "#/$defs/nullablePositiveInteger" },
+        "column": { "$ref": "#/$defs/nullablePositiveInteger" },
+        "message": { "type": "string" },
+        "actual_type": { "type": ["string", "null"] },
+        "expected_type": { "type": ["string", "null"] },
+        "witness": { "type": ["string", "null"] }
+      },
+      "additionalProperties": true
+    },
+    "coverageEvent": {
+      "type": "object",
+      "required": ["kind", "line", "command", "message", "reason", "occurrences"],
+      "properties": {
+        "kind": { "type": "string", "minLength": 1 },
+        "line": { "$ref": "#/$defs/nullablePositiveInteger" },
+        "command": { "type": ["string", "null"] },
+        "message": { "type": ["string", "null"] },
+        "reason": { "type": ["string", "null"] },
+        "occurrences": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": true
+    },
+    "modelCoverage": {
+      "type": "object",
+      "required": [
+        "command_index",
+        "command",
+        "line",
+        "model_key",
+        "model_source",
+        "model_present",
+        "invocation_supported",
+        "resolution",
+        "precision",
+        "invocation_reason",
+        "target_semantics",
+        "invocation_rule",
+        "precision_basis",
+        "parsed_options",
+        "operand_shapes",
+        "fallback_exception"
+      ],
+      "properties": {
+        "command_index": { "type": "integer", "minimum": 0 },
+        "command": { "type": "string" },
+        "line": { "$ref": "#/$defs/nullablePositiveInteger" },
+        "model_key": { "type": "string" },
+        "model_source": { "type": "string" },
+        "model_present": { "type": "boolean" },
+        "invocation_supported": { "type": "boolean" },
+        "resolution": { "type": "string" },
+        "precision": { "enum": ["exact", "approximate", "unverified"] },
+        "invocation_reason": { "type": ["string", "null"] },
+        "target_semantics": { "type": ["string", "null"] },
+        "invocation_rule": { "type": ["string", "null"] },
+        "precision_basis": { "type": ["string", "null"] },
+        "parsed_options": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/parsedOption" }
+        },
+        "operand_shapes": { "type": "array", "items": { "type": "string" } },
+        "fallback_exception": { "type": ["string", "null"] }
+      },
+      "additionalProperties": true
+    },
+    "parsedOption": {
+      "type": "object",
+      "required": ["name", "has_argument", "argument_shape"],
+      "properties": {
+        "name": { "type": "string" },
+        "has_argument": { "type": "boolean" },
+        "argument_shape": { "type": ["string", "null"] }
+      },
+      "additionalProperties": true
+    },
+    "fileFailure": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "message": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "runError": {
+      "type": "object",
+      "required": ["code", "message", "path"],
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "message": { "type": "string" },
+        "path": { "type": ["string", "null"] }
+      },
+      "additionalProperties": true
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "selected",
+        "excluded",
+        "checked",
+        "partial",
+        "no_pipeline",
+        "failed",
+        "pipelines_found",
+        "pipelines_checked",
+        "coverage_event_counts",
+        "model_coverage"
+      ],
+      "properties": {
+        "selected": { "type": "integer", "minimum": 0 },
+        "excluded": { "type": "integer", "minimum": 0 },
+        "checked": { "type": "integer", "minimum": 0 },
+        "partial": { "type": "integer", "minimum": 0 },
+        "no_pipeline": { "type": "integer", "minimum": 0 },
+        "failed": { "type": "integer", "minimum": 0 },
+        "pipelines_found": { "type": "integer", "minimum": 0 },
+        "pipelines_checked": { "type": "integer", "minimum": 0 },
+        "coverage_event_counts": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 1 }
+        },
+        "model_coverage": {
+          "type": "object",
+          "required": [
+            "records",
+            "omitted",
+            "models_present",
+            "invocations_supported",
+            "exact",
+            "approximate",
+            "unverified",
+            "generic_fallbacks"
+          ],
+          "properties": {
+            "records": { "type": "integer", "minimum": 0 },
+            "omitted": { "type": "integer", "minimum": 0 },
+            "models_present": { "type": "integer", "minimum": 0 },
+            "invocations_supported": { "type": "integer", "minimum": 0 },
+            "exact": { "type": "integer", "minimum": 0 },
+            "approximate": { "type": "integer", "minimum": 0 },
+            "unverified": { "type": "integer", "minimum": 0 },
+            "generic_fallbacks": { "type": "integer", "minimum": 0 }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

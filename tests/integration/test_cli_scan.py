@@ -6,6 +6,32 @@ import subprocess
 import sys
 from pathlib import Path
 
+from jsonschema import Draft202012Validator
+
+from rtcheck.config import EffectiveConfig
+from rtcheck.report import (
+    MAX_GITHUB_ANNOTATIONS,
+    render_config_error_json,
+    render_github,
+    render_json,
+    render_text,
+)
+from rtcheck.result import (
+    EngineDiagnostic,
+    FileFailure,
+    FileStatus,
+    RunError,
+    ScanReport,
+    ScanResult,
+)
+
+
+def report_validator() -> Draft202012Validator:
+    schema_path = Path(__file__).parents[2] / "schemas" / "scan-report-v1.schema.json"
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    Draft202012Validator.check_schema(schema)
+    return Draft202012Validator(schema)
+
 
 def rtcheck_executable() -> Path:
     executable = Path(sys.executable).parent / "rtcheck"
@@ -36,7 +62,8 @@ def test_cli_scans_one_real_file_and_emits_one_json_report(tmp_path: Path) -> No
     assert completed.returncode == 0, completed.stderr
     assert completed.stderr == ""
     report = json.loads(completed.stdout)
-    assert report["schema_version"] == 0
+    report_validator().validate(report)
+    assert report["schema_version"] == 1
     assert report["summary"]["selected"] == 1
     assert report["summary"]["checked"] == 1
     assert report["summary"]["model_coverage"]["records"] == 2
@@ -191,13 +218,182 @@ def test_cli_reports_invalid_config_as_json_without_starting_the_worker(
     assert completed.stderr == ""
 
 
-def test_cli_does_not_claim_unimplemented_github_format(tmp_path: Path) -> None:
-    (tmp_path / "deploy.sh").write_text("echo abc | cat\n", encoding="utf-8")
+def test_cli_renders_escaped_github_annotations(tmp_path: Path) -> None:
+    path = tmp_path / "deploy,%:notes.sh"
+    path.write_text(
+        '# @assert_output "echo abc" : "different"\n'
+        "echo abc | echo done\n",
+        encoding="utf-8",
+    )
 
-    github = run_cli(tmp_path, "--format", "github", "deploy.sh")
+    github = run_cli(tmp_path, "--format", "github", path.name)
 
-    assert github.returncode == 2
-    assert "not available" in github.stderr
+    assert github.returncode == 0
+    assert github.stderr == ""
+    assert "::warning file=deploy%2C%25%3Anotes.sh,line=1,col=1,title=RTCheck RTC002::" in github.stdout
+    assert "::warning file=deploy%2C%25%3Anotes.sh,line=2,title=RTCheck RTC003::" in github.stdout
+    assert "counterexample: abc" in github.stdout
+
+
+def test_json_v1_schema_accepts_success_blocking_partial_failure_and_interruption(
+    tmp_path: Path,
+) -> None:
+    validator = report_validator()
+    cases = (
+        ("echo one | echo two\n", (), 0, "checked"),
+        ("echo plain\n", (), 0, "no_pipeline"),
+        (
+            '# @assert_output "echo abc" : "different"\necho abc | echo done\n',
+            ("--fail-on", "warning"),
+            1,
+            "checked",
+        ),
+        ("echo abc | cat\n", (), 0, "partial"),
+        ("echo abc |\n", (), 2, "failed"),
+    )
+
+    for index, (source, arguments, exit_code, status) in enumerate(cases):
+        path = tmp_path / f"case-{index}.sh"
+        path.write_text(source, encoding="utf-8")
+        completed = run_cli(tmp_path, "--format", "json", *arguments, path.name)
+        report = json.loads(completed.stdout)
+
+        assert completed.returncode == exit_code
+        assert report["files"][0]["status"] == status
+        validator.validate(report)
+
+    interrupted = render_json(
+        ScanReport(
+            files=(),
+            run_errors=(RunError("interrupted", "scan interrupted"),),
+        ),
+        EffectiveConfig(),
+        tmp_path,
+        None,
+        130,
+    )
+    interrupted_report = json.loads(interrupted)
+    assert interrupted_report["exit_code"] == 130
+    validator.validate(interrupted_report)
+    validator.validate(json.loads(render_config_error_json("invalid project config")))
+
+
+def test_reports_keep_raw_json_strings_and_escape_terminal_and_workflow_controls(
+    tmp_path: Path,
+) -> None:
+    control_text = "NUL:\x00 tab:\t CR:\r LF:\n ESC:\x1b percent:%"
+    report = ScanReport(
+        files=(
+            ScanResult(
+                path="deploy,\n100%:notes.sh",
+                status=FileStatus.CHECKED,
+                pipelines_found=1,
+                pipelines_checked=1,
+                diagnostics=(
+                    EngineDiagnostic(
+                        kind="assertion_violation",
+                        command_index=0,
+                        command="echo",
+                        line=2,
+                        column=3,
+                        message=control_text,
+                        witness=control_text,
+                    ),
+                ),
+            ),
+        )
+    )
+    config = EffectiveConfig()
+
+    machine = json.loads(render_json(report, config, tmp_path, None, 0))
+    rendered_text = render_text(report, config, 0)
+    rendered_github = render_github(report, config, 0)
+
+    assert machine["files"][0]["path"] == "deploy,\n100%:notes.sh"
+    assert machine["files"][0]["diagnostics"][0]["message"] == control_text
+    assert machine["files"][0]["diagnostics"][0]["witness"] == control_text
+    assert machine["files"][0]["diagnostics"][0]["column"] == 3
+    for raw_control in ("\x00", "\t", "\r", "\x1b"):
+        assert raw_control not in rendered_text
+        assert raw_control not in rendered_github
+    assert "file=deploy%2C%0A100%25%3Anotes.sh" in rendered_github
+    assert "NUL:\\x00 tab:\\t CR:%0D LF:%0A ESC:\\x1b percent:%25" in rendered_github
+
+
+def test_github_annotation_limit_keeps_every_remaining_result_in_logs() -> None:
+    diagnostic = EngineDiagnostic(
+        kind="heuristic_violation",
+        command_index=0,
+        command="echo",
+        line=1,
+        message="hint",
+        evidence="heuristic",
+    )
+    report = ScanReport(
+        files=(
+            ScanResult(
+                path="many.sh",
+                status=FileStatus.CHECKED,
+                pipelines_found=1,
+                pipelines_checked=1,
+                diagnostics=(diagnostic,) * (MAX_GITHUB_ANNOTATIONS + 2),
+            ),
+        )
+    )
+
+    rendered = render_github(report, EffectiveConfig(), 0)
+
+    assert rendered.count("::warning ") == MAX_GITHUB_ANNOTATIONS
+    assert "2 additional result(s) are listed below." in rendered
+    assert rendered.count("warning: many.sh: hint") == 2
+
+
+def test_json_v1_summary_preserves_file_and_pipeline_count_invariants(
+    tmp_path: Path,
+) -> None:
+    report = ScanReport(
+        excluded_count=2,
+        files=(
+            ScanResult(
+                path="checked.sh",
+                status=FileStatus.CHECKED,
+                pipelines_found=2,
+                pipelines_checked=2,
+            ),
+            ScanResult(
+                path="partial.sh",
+                status=FileStatus.PARTIAL,
+                pipelines_found=3,
+                pipelines_checked=1,
+            ),
+            ScanResult(
+                path="plain.sh",
+                status=FileStatus.NO_PIPELINE,
+                pipelines_found=0,
+                pipelines_checked=0,
+            ),
+            ScanResult(
+                path="broken.sh",
+                status=FileStatus.FAILED,
+                pipelines_found=None,
+                pipelines_checked=None,
+                failure=FileFailure("parse_error", "invalid shell syntax"),
+            ),
+        ),
+    )
+
+    output = json.loads(render_json(report, EffectiveConfig(), tmp_path, None, 2))
+    summary = output["summary"]
+
+    assert summary["selected"] == 4
+    assert sum(
+        summary[key] for key in ("checked", "partial", "no_pipeline", "failed")
+    ) == summary["selected"]
+    assert summary["pipelines_found"] == 5
+    assert summary["pipelines_checked"] == 3
+    assert 0 <= summary["pipelines_checked"] <= summary["pipelines_found"]
+    assert output["files"][3]["failure"]["code"] == "parse_error"
+    report_validator().validate(output)
 
 
 def test_manual_concretization_is_bounded_and_workspace_scoped(

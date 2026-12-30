@@ -21,7 +21,12 @@ from rtcheck.config import (
 from rtcheck.coordinator import ScanExecution, run_scan_plan
 from rtcheck.discovery import create_scan_plan
 from rtcheck.policy import apply_policy
-from rtcheck.report import render_config_error_json, render_json, render_text
+from rtcheck.report import (
+    render_config_error_json,
+    render_github,
+    render_json,
+    render_text,
+)
 from rtcheck.result import RunError, ScanReport
 
 
@@ -130,13 +135,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"rtcheck: config_error: {error}", file=sys.stderr)
         return 2
 
-    if request.output_format == "github":
-        print(
-            "rtcheck: GitHub annotation output is not available in this build",
-            file=sys.stderr,
-        )
-        return 2
-
     execution = execute_request(request)
     report, exit_code = apply_policy(execution.report, request.config)
     if execution.exit_code_override is not None:
@@ -154,6 +152,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 request.config_source,
                 exit_code,
             )
+        )
+    elif request.output_format == "github":
+        written = _write_output(
+            render_github(report, request.config, exit_code)
         )
     else:
         written = _write_output(render_text(report, request.config, exit_code))

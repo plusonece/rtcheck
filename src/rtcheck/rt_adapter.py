@@ -871,6 +871,14 @@ class RTAdapter:
                     command_names,
                     used_contains_annotations,
                 )
+            diagnostic = replace(
+                diagnostic,
+                column=self._diagnostic_column(
+                    source_text,
+                    diagnostic.line,
+                    self._line_for_command(command_nodes, error.cmd_idx),
+                ),
+            )
             diagnostics.append(diagnostic)
 
         for error in builtin_input_errors:
@@ -1873,6 +1881,24 @@ class RTAdapter:
         if 0 <= index < len(command_nodes):
             return command_nodes[index].line_number
         return None
+
+    @staticmethod
+    def _diagnostic_column(
+        source_text: str,
+        diagnostic_line: int | None,
+        command_line: int | None,
+    ) -> int | None:
+        if (
+            diagnostic_line is None
+            or diagnostic_line == command_line
+            or diagnostic_line < 1
+        ):
+            return None
+        lines = source_text.splitlines()
+        if diagnostic_line > len(lines):
+            return None
+        marker = lines[diagnostic_line - 1].find("#")
+        return marker + 1 if marker >= 0 else None
 
     @staticmethod
     def _concretization_line(source_text: str, path: str | None = None) -> int | None:

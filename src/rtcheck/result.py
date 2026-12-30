@@ -75,6 +75,7 @@ class EngineDiagnostic:
     model_basis: str = "modeled"
     evidence: str = "potential"
     evidence_limits: tuple[str, ...] = ()
+    column: int | None = None
     producer: str | None = None
     consumer: str | None = None
     witness: str | None = None

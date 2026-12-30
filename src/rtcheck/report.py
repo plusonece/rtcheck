@@ -1,4 +1,4 @@
-"""Initial human-readable and JSON renderers for RTCheck scan reports."""
+"""Stable text, JSON, and GitHub renderers for RTCheck scan reports."""
 
 from __future__ import annotations
 
@@ -13,6 +13,9 @@ from rtcheck.build_info import calculate_engine_build_id, read_runtime_manifest
 from rtcheck.config import EffectiveConfig
 from rtcheck.policy import visible_diagnostics
 from rtcheck.result import FileStatus, ScanReport
+
+
+MAX_GITHUB_ANNOTATIONS = 1000
 
 
 def render_text(report: ScanReport, config: EffectiveConfig, exit_code: int) -> str:
@@ -38,9 +41,11 @@ def render_text(report: ScanReport, config: EffectiveConfig, exit_code: int) -> 
         for diagnostic, rule_id, severity in visible_diagnostics(
             result.diagnostics, config
         ):
-            location = result.path
+            location = _terminal_safe(result.path)
             if diagnostic.line is not None:
                 location += f":{diagnostic.line}"
+                if diagnostic.column is not None:
+                    location += f":{diagnostic.column}"
             rule = f" {rule_id}" if rule_id else ""
             evidence = f" [{diagnostic.evidence}]"
             if diagnostic.evidence_limits:
@@ -48,15 +53,16 @@ def render_text(report: ScanReport, config: EffectiveConfig, exit_code: int) -> 
                     " limits=" + ",".join(diagnostic.evidence_limits)
                 )
             lines.append(
-                f"{location}: {severity}{rule}{evidence}: {diagnostic.message}"
+                f"{location}: {severity}{rule}{evidence}: "
+                f"{_terminal_safe(diagnostic.message)}"
             )
             if diagnostic.witness is not None:
                 lines.append(f"  counterexample: {diagnostic.witness!r}")
         for event in result.coverage_events:
-            location = result.path
+            location = _terminal_safe(result.path)
             if event.line is not None:
                 location += f":{event.line}"
-            message = event.message or event.kind
+            message = _terminal_safe(event.message or event.kind)
             category = (
                 "model approximation"
                 if event.kind == "model_approximation"
@@ -72,12 +78,15 @@ def render_text(report: ScanReport, config: EffectiveConfig, exit_code: int) -> 
             )
         if result.failure is not None:
             lines.append(
-                f"{result.path}: failed ({result.failure.code}): "
-                f"{result.failure.message}"
+                f"{_terminal_safe(result.path)}: failed ({result.failure.code}): "
+                f"{_terminal_safe(result.failure.message)}"
             )
     for error in report.run_errors:
         location = f" {error.path}" if error.path else ""
-        lines.append(f"rtcheck: {error.code}{location}: {error.message}")
+        lines.append(
+            f"rtcheck: {error.code}{_terminal_safe(location)}: "
+            f"{_terminal_safe(error.message)}"
+        )
     lines.append(f"Exit code: {exit_code}")
     return "\n".join(lines) + "\n"
 
@@ -109,7 +118,7 @@ def render_json(
                     "producer": diagnostic.producer,
                     "consumer": diagnostic.consumer,
                     "line": diagnostic.line,
-                    "column": None,
+                    "column": diagnostic.column,
                     "message": diagnostic.message,
                     "actual_type": diagnostic.actual_type,
                     "expected_type": diagnostic.expected_type,
@@ -164,7 +173,7 @@ def render_json(
             source = config_source.resolve().as_posix()
 
     output: dict[str, Any] = {
-        "schema_version": 0,
+        "schema_version": 1,
         "tool": {
             "name": "rtcheck",
             "version": __version__,
@@ -197,7 +206,7 @@ def render_json(
 
 def render_config_error_json(message: str, exit_code: int = 2) -> str:
     output = {
-        "schema_version": 0,
+        "schema_version": 1,
         "files": [],
         "run_errors": [
             {"code": "config_error", "message": message, "path": None}
@@ -205,6 +214,173 @@ def render_config_error_json(message: str, exit_code: int = 2) -> str:
         "exit_code": exit_code,
     }
     return json.dumps(output, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+
+def render_github(
+    report: ScanReport,
+    config: EffectiveConfig,
+    exit_code: int,
+) -> str:
+    """Render GitHub workflow annotations and retain overflow in plain logs."""
+    summary = _summary(report)
+    lines = [
+        f"RTCheck scanned {summary['selected']} file(s); "
+        f"{summary['pipelines_checked']} pipeline(s) fully checked.",
+        "Command models: "
+        f"{summary['model_coverage']['models_present']} present; "
+        f"{summary['model_coverage']['invocations_supported']} invocation shape(s) verified.",
+    ]
+    annotations: list[tuple[str, str]] = []
+    for result in report.files:
+        for diagnostic, rule_id, severity in visible_diagnostics(
+            result.diagnostics, config
+        ):
+            message = diagnostic.message
+            if diagnostic.witness is not None:
+                message += f" (counterexample: {diagnostic.witness})"
+            title = f"RTCheck {rule_id}" if rule_id else "RTCheck"
+            annotations.append(
+                (
+                    _github_annotation(
+                        severity,
+                        title,
+                        message,
+                        result.path,
+                        diagnostic.line,
+                        diagnostic.column,
+                    ),
+                    f"{severity}: {_terminal_safe(result.path)}: "
+                    f"{_terminal_safe(message)}",
+                )
+            )
+        for event in result.coverage_events:
+            message = event.message or event.kind
+            annotations.append(
+                (
+                    _github_annotation(
+                        "warning",
+                        f"RTCheck coverage {event.kind}",
+                        message,
+                        result.path,
+                        event.line,
+                        None,
+                    ),
+                    f"warning: {_terminal_safe(result.path)}: "
+                    f"{event.kind}: {_terminal_safe(message)}",
+                )
+            )
+        if result.failure is not None:
+            annotations.append(
+                (
+                    _github_annotation(
+                        "error",
+                        f"RTCheck {result.failure.code}",
+                        result.failure.message,
+                        result.path,
+                        None,
+                        None,
+                    ),
+                    f"error: {_terminal_safe(result.path)}: "
+                    f"{result.failure.code}: "
+                    f"{_terminal_safe(result.failure.message)}",
+                )
+            )
+    for error in report.run_errors:
+        annotations.append(
+            (
+                _github_annotation(
+                    "error",
+                    f"RTCheck {error.code}",
+                    error.message,
+                    error.path,
+                    None,
+                    None,
+                ),
+                f"error: {error.code}: {_terminal_safe(error.message)}",
+            )
+        )
+
+    for annotation, _ in annotations[:MAX_GITHUB_ANNOTATIONS]:
+        lines.append(annotation)
+    overflow = annotations[MAX_GITHUB_ANNOTATIONS:]
+    if overflow:
+        lines.append(
+            f"RTCheck emitted {MAX_GITHUB_ANNOTATIONS} annotations; "
+            f"{len(overflow)} additional result(s) are listed below."
+        )
+        lines.extend(log_line for _, log_line in overflow)
+    lines.append(f"RTCheck exit code: {exit_code}")
+    return "\n".join(lines) + "\n"
+
+
+def _terminal_safe(value: str) -> str:
+    escaped: list[str] = []
+    for character in value:
+        if character.isprintable():
+            escaped.append(character)
+        elif character == "\n":
+            escaped.append("\\n")
+        elif character == "\r":
+            escaped.append("\\r")
+        elif character == "\t":
+            escaped.append("\\t")
+        elif ord(character) <= 0xFF:
+            escaped.append(f"\\x{ord(character):02x}")
+        elif ord(character) <= 0xFFFF:
+            escaped.append(f"\\u{ord(character):04x}")
+        else:
+            escaped.append(f"\\U{ord(character):08x}")
+    return "".join(escaped)
+
+
+def _github_annotation(
+    level: str,
+    title: str,
+    message: str,
+    path: str | None,
+    line: int | None,
+    column: int | None,
+) -> str:
+    properties: list[str] = []
+    if path is not None:
+        properties.append(f"file={_github_property(path)}")
+    if line is not None:
+        properties.append(f"line={line}")
+    if column is not None:
+        properties.append(f"col={column}")
+    properties.append(f"title={_github_property(title)}")
+    return (
+        f"::{level} {','.join(properties)}::"
+        f"{_github_message(message)}"
+    )
+
+
+def _github_property(value: str) -> str:
+    return _github_escape(value, property_value=True)
+
+
+def _github_message(value: str) -> str:
+    return _github_escape(value, property_value=False)
+
+
+def _github_escape(value: str, *, property_value: bool) -> str:
+    escaped: list[str] = []
+    for character in value:
+        if character == "%":
+            escaped.append("%25")
+        elif character == "\r":
+            escaped.append("%0D")
+        elif character == "\n":
+            escaped.append("%0A")
+        elif property_value and character == ":":
+            escaped.append("%3A")
+        elif property_value and character == ",":
+            escaped.append("%2C")
+        elif character.isprintable():
+            escaped.append(character)
+        else:
+            escaped.append(_terminal_safe(character))
+    return "".join(escaped)
 
 
 def _summary(report: ScanReport) -> dict[str, object]:
