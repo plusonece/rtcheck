@@ -42,7 +42,11 @@ def test_cli_scans_one_real_file_and_emits_one_json_report(tmp_path: Path) -> No
     assert report["summary"]["model_coverage"]["records"] == 2
     assert report["summary"]["model_coverage"]["invocations_supported"] == 2
     assert report["summary"]["coverage_event_counts"] == {}
-    diagnostic = report["files"][0]["diagnostics"][0]
+    diagnostic = next(
+        item
+        for item in report["files"][0]["diagnostics"]
+        if item["rule_id"] == "RTC002"
+    )
     assert diagnostic["rule_id"] == "RTC002"
     assert diagnostic["severity"] == "warning"
     assert diagnostic["witness"] == "abc"
@@ -127,7 +131,10 @@ def test_cli_applies_thresholds_and_rule_overrides(tmp_path: Path) -> None:
 
     suppressed = run_cli(tmp_path, "--format", "json", "deploy.sh")
     assert suppressed.returncode == 0
-    assert json.loads(suppressed.stdout)["files"][0]["diagnostics"] == []
+    suppressed_diagnostics = json.loads(suppressed.stdout)["files"][0][
+        "diagnostics"
+    ]
+    assert [item["rule_id"] for item in suppressed_diagnostics] == ["RTC003"]
 
     (tmp_path / "rtcheck.toml").unlink()
     blocking = run_cli(
@@ -140,6 +147,34 @@ def test_cli_applies_thresholds_and_rule_overrides(tmp_path: Path) -> None:
     )
     assert blocking.returncode == 1
     assert json.loads(blocking.stdout)["exit_code"] == 1
+
+
+def test_cli_reports_independent_heuristics_and_can_hide_them_without_changing_assertions(
+    tmp_path: Path,
+) -> None:
+    script = tmp_path / "deploy.sh"
+    script.write_text(
+        '# @assert_output "echo done" : "different"\n'
+        "echo abc | echo done\n",
+        encoding="utf-8",
+    )
+
+    visible = run_cli(tmp_path, "--format", "json", "deploy.sh")
+    assert visible.returncode == 0
+    visible_diagnostics = json.loads(visible.stdout)["files"][0]["diagnostics"]
+    assert [item["rule_id"] for item in visible_diagnostics] == ["RTC003", "RTC002"]
+    assert visible_diagnostics[0]["severity"] == "warning"
+    assert visible_diagnostics[0]["evidence"] == "heuristic"
+
+    (tmp_path / "rtcheck.toml").write_text(
+        '[rules]\nRTC003 = "off"\n',
+        encoding="utf-8",
+    )
+    hidden = run_cli(tmp_path, "--format", "json", "deploy.sh")
+    assert hidden.returncode == 0
+    hidden_diagnostics = json.loads(hidden.stdout)["files"][0]["diagnostics"]
+    assert [item["rule_id"] for item in hidden_diagnostics] == ["RTC002"]
+    assert hidden_diagnostics[0]["kind"] == "assertion_violation"
 
 
 def test_cli_reports_invalid_config_as_json_without_starting_the_worker(

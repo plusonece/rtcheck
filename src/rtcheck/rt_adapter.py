@@ -52,6 +52,25 @@ _AGGREGATED_MODEL_EVENT_KINDS = {
 }
 
 
+def _independent_heuristics() -> tuple[type, ...]:
+    """Return RT hints that cannot modify type propagation or skip assertions."""
+    from rt.type_checking.heuristics import (
+        Context,
+        NoIgnoredInput,
+        NoUselessComposition,
+    )
+
+    class ReviewedNoIgnoredInput(NoIgnoredInput):
+        @staticmethod
+        def is_violated(ctx: Context) -> bool:
+            return (
+                ctx.inv.cmd_name == "echo"
+                and NoIgnoredInput.is_violated(ctx)
+            )
+
+    return (ReviewedNoIgnoredInput, NoUselessComposition)
+
+
 class RTAdapter:
     """Own the RT process state and analyze one immutable script snapshot."""
 
@@ -648,7 +667,12 @@ class RTAdapter:
                     [invocation for invocation, _ in pipeline.commands],
                     fallback_exceptions,
                 ):
-                    errors = list(type_check(pipeline, heuristics=()))
+                    errors = list(
+                        type_check(
+                            pipeline,
+                            heuristics=_independent_heuristics(),
+                        )
+                    )
                     if input_assertion_indices:
                         assertion_free_pipeline = SimpleNamespace(
                             commands=[
@@ -738,6 +762,16 @@ class RTAdapter:
             command_types,
             assumption_contexts,
         )
+        heuristic_indices: set[int] = set()
+        verified_prefix = True
+        for index, record in enumerate(model_records):
+            verified_prefix = verified_prefix and (
+                record.model_present
+                and record.invocation_supported
+                and record.resolution == "resolved"
+            )
+            if verified_prefix:
+                heuristic_indices.add(index)
         diagnostics: list[EngineDiagnostic] = []
         used_contains_annotations: dict[int, set[int]] = {}
         for error in errors:
@@ -751,7 +785,14 @@ class RTAdapter:
                 ),
             ):
                 continue
+            if (
+                isinstance(error, HeuristicViolationError)
+                and error.cmd_idx not in heuristic_indices
+            ):
+                continue
             diagnostic = self._map_diagnostic(error, command_nodes, command_names)
+            if isinstance(error, HeuristicViolationError):
+                diagnostic = replace(diagnostic, evidence="heuristic")
             if isinstance(error, InputMismatchError):
                 annotations = pipeline.commands[error.cmd_idx][1]
                 input_assertion = next(

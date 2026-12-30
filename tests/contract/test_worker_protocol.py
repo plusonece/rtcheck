@@ -36,13 +36,19 @@ def test_worker_handshake_and_sequential_requests(tmp_path: Path) -> None:
         assert ready["model_profile"] == "rt-stream-0.1.0-byte-0-255-no-lf-v2"
         assert first_result.path == "first.sh"
         assert first_result.status.value == "checked"
-        assert first_result.diagnostics == ()
+        assert [item.kind for item in first_result.diagnostics] == [
+            "heuristic_violation"
+        ]
+        assert "does not transform its input" in first_result.diagnostics[0].message
         assert first_result.model_coverage[0].command == "echo"
         assert first_result.model_coverage[1].model_source == "rt_extended_python"
         assert first_result.model_coverage[1].precision == "approximate"
         assert first_result.coverage_events[0].kind == "model_approximation"
         assert second_result.status.value == "checked"
-        assert second_result.diagnostics == ()
+        assert [item.kind for item in second_result.diagnostics] == [
+            "heuristic_violation"
+        ]
+        assert "does not read from stdin" in second_result.diagnostics[0].message
 
     assert worker._process is not None
     assert worker._process.returncode == 0

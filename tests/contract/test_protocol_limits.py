@@ -184,5 +184,8 @@ def test_real_worker_rejects_invalid_json_and_accepts_the_next_message(
         assert response["code"] == "protocol_error"
         result = worker.scan(script, tmp_path, timeout_seconds=5)
         assert result.status.value == "checked"
-        assert result.diagnostics == ()
+        assert [item.kind for item in result.diagnostics] == [
+            "heuristic_violation"
+        ]
+        assert "does not transform its input" in result.diagnostics[0].message
         assert len(result.model_coverage) == 2

@@ -43,6 +43,15 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
             '# @assert_output "echo abc" : "def"\n'
             "echo abc | echo done\n"
         ),
+        "heuristic-with-assertion.sh": (
+            '# @assert_output "echo done" : "different"\n'
+            "echo abc | echo done\n"
+        ),
+        "empty-output-contains-assertion.sh": (
+            '# @assert_output_contains "grep -F needle" : "match"\n'
+            "echo absent | grep -F needle\n"
+        ),
+        "unchanged-grep.sh": "echo match | grep -F match\n",
         "input-assertion.sh": (
             '# @assert_input "echo abc" : "def"\n'
             "echo abc | echo done\n"
@@ -103,6 +112,7 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
         from dataclasses import asdict
         from pathlib import Path
 
+        from rtcheck import rt_adapter as adapter_module
         from rtcheck.result import ScanPlan
         from rtcheck.rt_adapter import RTAdapter
         adapter = RTAdapter()
@@ -127,7 +137,17 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
         actual = StreamType.from_pattern("a\\tb")
         expected = StreamType.from_pattern("a[0-9]b")
         _, raw_witness = actual.is_subtype(expected, with_witness=True)
-        print(json.dumps({"results": results, "raw_witness": raw_witness}))
+        adapter_module._independent_heuristics = lambda: ()
+        without_heuristics = adapter.analyze_plan(ScanPlan(
+            root, (root / "heuristic-with-assertion.sh",)
+        ))
+        print(json.dumps({
+            "results": results,
+            "raw_witness": raw_witness,
+            "without_heuristics": [
+                asdict(item) for item in without_heuristics.files[0].diagnostics
+            ],
+        }))
         """
     )
     environment = create_engine_environment(tmp_path / "worker", java_home)
@@ -178,14 +198,22 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
         for event in mismatch["coverage_events"]
     )
 
-    approximate_mismatch = results["approximate-mismatch.sh"]["diagnostics"][0]
+    approximate_mismatch = next(
+        item
+        for item in results["approximate-mismatch.sh"]["diagnostics"]
+        if item["kind"] == "input_mismatch"
+    )
     assert approximate_mismatch["evidence"] == "potential"
     assert approximate_mismatch["evidence_limits"] == [
         "model_approximation",
         "unverified_model",
     ]
 
-    fallback_mismatch = results["fallback-mismatch.sh"]["diagnostics"][0]
+    fallback_mismatch = next(
+        item
+        for item in results["fallback-mismatch.sh"]["diagnostics"]
+        if item["kind"] == "input_mismatch"
+    )
     assert fallback_mismatch["model_basis"] == "fallback"
     assert fallback_mismatch["evidence"] == "potential"
     assert fallback_mismatch["evidence_limits"] == [
@@ -218,6 +246,38 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
     assert output_assertion["line"] == 1
     assert output_assertion["expected_type"] == "def"
 
+    heuristic_with_assertion = results["heuristic-with-assertion.sh"]
+    assert [item["kind"] for item in heuristic_with_assertion["diagnostics"]] == [
+        "heuristic_violation",
+        "assertion_violation",
+    ]
+    assert heuristic_with_assertion["diagnostics"][0]["evidence"] == "heuristic"
+    assert heuristic_with_assertion["diagnostics"][0]["command"] == "echo"
+    assert heuristic_with_assertion["diagnostics"][1]["line"] == 1
+    assert [
+        item
+        for item in heuristic_with_assertion["diagnostics"]
+        if item["kind"] != "heuristic_violation"
+    ] == report["without_heuristics"]
+
+    empty_output_assertion = results["empty-output-contains-assertion.sh"]
+    contains_violations = [
+        item
+        for item in empty_output_assertion["diagnostics"]
+        if item["kind"] == "contains_violation"
+    ]
+    assert len(contains_violations) == 1
+    assert contains_violations[0]["line"] == 1
+    assert contains_violations[0]["witness"] == "match"
+
+    unchanged_grep = results["unchanged-grep.sh"]
+    assert [item["kind"] for item in unchanged_grep["diagnostics"]] == [
+        "heuristic_violation"
+    ]
+    assert unchanged_grep["diagnostics"][0]["message"] == (
+        "'grep' does not transform its input"
+    )
+
     input_assertion = results["input-assertion.sh"]["diagnostics"][0]
     assert input_assertion["kind"] == "assertion_violation"
     assert input_assertion["line"] == 1
@@ -243,7 +303,11 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
     assert contains_assertion["line"] == 1
     assert contains_assertion["witness"] == "def"
 
-    input_contains_assertion = results["input-contains-assertion.sh"]["diagnostics"][0]
+    input_contains_assertion = next(
+        item
+        for item in results["input-contains-assertion.sh"]["diagnostics"]
+        if item["kind"] == "contains_violation"
+    )
     assert input_contains_assertion["kind"] == "contains_violation"
     assert input_contains_assertion["line"] == 1
     assert input_contains_assertion["witness"] == "safe"
@@ -256,7 +320,12 @@ def test_adapter_preserves_results_and_reports_unsupported_pipeline_structure(
         and event["command"] == "echo"
         for event in assumed_output["coverage_events"]
     )
-    assert "assumed_context" in assumed_output["diagnostics"][0]["evidence_limits"]
+    assumed_output_mismatch = next(
+        item
+        for item in assumed_output["diagnostics"]
+        if item["kind"] == "input_mismatch"
+    )
+    assert "assumed_context" in assumed_output_mismatch["evidence_limits"]
 
     assumed_input = results["assume-input.sh"]
     assert any(

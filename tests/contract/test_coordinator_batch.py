@@ -60,7 +60,12 @@ def test_file_level_failure_preserves_later_results_in_the_same_worker(
     assert execution.report.files[0].failure is not None
     assert execution.report.files[0].failure.code == "decode_error"
     assert execution.report.files[1].status == FileStatus.CHECKED
-    assert execution.report.files[1].diagnostics == ()
+    assert [item.kind for item in execution.report.files[1].diagnostics] == [
+        "heuristic_violation"
+    ]
+    assert "does not transform its input" in execution.report.files[1].diagnostics[
+        0
+    ].message
     assert all(
         item.invocation_supported
         for item in execution.report.files[1].model_coverage
