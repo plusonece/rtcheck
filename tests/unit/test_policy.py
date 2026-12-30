@@ -3,9 +3,12 @@ from __future__ import annotations
 from dataclasses import replace
 from types import SimpleNamespace
 
+import pytest
+
 from rtcheck.config import EffectiveConfig
 from rtcheck.policy import apply_policy, visible_diagnostics
 from rtcheck.result import (
+    CoverageEvent,
     EngineDiagnostic,
     FileFailure,
     FileStatus,
@@ -55,14 +58,115 @@ def test_raw_engine_diagnostic_is_a_warning_until_user_changes_the_threshold() -
     assert strict_report.files == report.files
 
 
-def test_rule_off_removes_diagnostic_and_does_not_override_coverage_events() -> None:
+@pytest.mark.parametrize(
+    ("diagnostic", "default_severity", "default_exit", "strict_exit"),
+    [
+        (mismatch(), "warning", 0, 1),
+        (
+            replace(
+                mismatch(), evidence="contract", evidence_limits=(),
+                model_basis="modeled",
+            ),
+            "error",
+            1,
+            1,
+        ),
+        (
+            EngineDiagnostic(
+                kind="assertion_violation",
+                command_index=0,
+                command="echo",
+                line=1,
+                message="output assertion failed",
+                evidence="contract",
+            ),
+            "warning",
+            0,
+            1,
+        ),
+        (
+            EngineDiagnostic(
+                kind="heuristic_violation",
+                command_index=1,
+                command="echo",
+                line=1,
+                message="heuristic hint",
+                evidence="heuristic",
+            ),
+            "warning",
+            0,
+            1,
+        ),
+    ],
+    ids=["potential-contract", "verified-contract", "assertion", "heuristic"],
+)
+def test_default_severity_and_fail_on_threshold_matrix(
+    diagnostic: EngineDiagnostic,
+    default_severity: str,
+    default_exit: int,
+    strict_exit: int,
+) -> None:
+    report = ScanReport(
+        files=(
+            ScanResult(
+                path="deploy.sh",
+                status=FileStatus.CHECKED,
+                pipelines_found=1,
+                pipelines_checked=1,
+                diagnostics=(diagnostic,),
+            ),
+        )
+    )
+
+    default_updated, actual_default_exit = apply_policy(report, EffectiveConfig())
+    _, actual_strict_exit = apply_policy(
+        report, EffectiveConfig(fail_on="warning")
+    )
+
+    assert actual_default_exit == default_exit
+    assert actual_strict_exit == strict_exit
+    assert visible_diagnostics(
+        default_updated.files[0].diagnostics, EffectiveConfig()
+    )[0][2] == default_severity
+
+
+def test_fail_on_none_keeps_diagnostics_visible_without_blocking() -> None:
     report = checked_report()
-    config = EffectiveConfig(rules=(("RTC001", "off"),))
+    config = EffectiveConfig(fail_on="none")
 
     updated, exit_code = apply_policy(report, config)
 
     assert exit_code == 0
+    assert visible_diagnostics(updated.files[0].diagnostics, config) == (
+        (mismatch(), "RTC001", "warning"),
+    )
+
+
+def test_rule_off_hides_diagnostic_without_weakening_coverage_policy() -> None:
+    report = ScanReport(
+        files=(
+            ScanResult(
+                path="unsupported.sh",
+                status=FileStatus.PARTIAL,
+                pipelines_found=1,
+                pipelines_checked=0,
+                diagnostics=(mismatch(),),
+                coverage_events=(
+                    CoverageEvent(kind="unmodeled_command", command="cat"),
+                ),
+            ),
+        )
+    )
+    config = EffectiveConfig(
+        fail_on_incomplete=True,
+        rules=(("RTC001", "off"),),
+    )
+
+    updated, exit_code = apply_policy(report, config)
+
+    assert exit_code == 2
     assert visible_diagnostics(updated.files[0].diagnostics, config) == ()
+    assert updated.files[0].coverage_events == report.files[0].coverage_events
 
 
 def test_verified_contract_blocks_by_default_and_explicit_rule_level_wins() -> None:
@@ -137,6 +241,90 @@ def test_failure_and_coverage_requirements_override_diagnostic_threshold() -> No
     assert required_report.run_errors == (
         RunError("no_checked_pipeline", "no pipeline was fully checked"),
     )
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        ScanReport(files=()),
+        ScanReport(
+            files=(
+                ScanResult(
+                    path="plain.sh",
+                    status=FileStatus.NO_PIPELINE,
+                    pipelines_found=0,
+                    pipelines_checked=0,
+                ),
+            )
+        ),
+    ],
+    ids=["empty-selection", "zero-pipelines"],
+)
+def test_require_checked_pipeline_rejects_empty_selection_and_zero_pipelines(
+    report: ScanReport,
+) -> None:
+    updated, exit_code = apply_policy(
+        report,
+        EffectiveConfig(require_checked_pipeline=True, fail_on="none"),
+    )
+
+    assert exit_code == 2
+    assert updated.run_errors == (
+        RunError("no_checked_pipeline", "no pipeline was fully checked"),
+    )
+
+
+def test_no_pipeline_is_success_without_a_checked_pipeline_requirement() -> None:
+    report = ScanReport(
+        files=(
+            ScanResult(
+                path="plain.sh",
+                status=FileStatus.NO_PIPELINE,
+                pipelines_found=0,
+                pipelines_checked=0,
+            ),
+        )
+    )
+
+    updated, exit_code = apply_policy(report, EffectiveConfig())
+
+    assert exit_code == 0
+    assert updated.run_errors == ()
+
+
+def test_runtime_failure_wins_over_incomplete_and_diagnostic_failures() -> None:
+    report = ScanReport(
+        files=(
+            ScanResult(
+                path="broken.sh",
+                status=FileStatus.FAILED,
+                pipelines_found=1,
+                pipelines_checked=0,
+                diagnostics=(
+                    replace(
+                        mismatch(),
+                        evidence="contract",
+                        evidence_limits=(),
+                        model_basis="modeled",
+                    ),
+                ),
+                failure=FileFailure("parse_error", "invalid shell syntax"),
+            ),
+            ScanResult(
+                path="partial.sh",
+                status=FileStatus.PARTIAL,
+                pipelines_found=1,
+                pipelines_checked=0,
+            ),
+        )
+    )
+
+    _, exit_code = apply_policy(
+        report,
+        EffectiveConfig(fail_on="warning", fail_on_incomplete=True),
+    )
+
+    assert exit_code == 2
 
 
 class _Language:

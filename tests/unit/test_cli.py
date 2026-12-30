@@ -88,6 +88,33 @@ def test_cli_options_resolve_to_one_effective_request(tmp_path: Path) -> None:
     assert request.config.concretize is True
 
 
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        ([], None),
+        (["--fail-on-incomplete"], True),
+        (["--no-fail-on-incomplete"], False),
+    ],
+    ids=["project-value", "enable", "disable"],
+)
+def test_incomplete_coverage_switch_has_explicit_positive_and_negative_forms(
+    arguments: list[str],
+    expected: bool | None,
+) -> None:
+    parsed = parse_arguments([*arguments, "script.sh"])
+
+    assert parsed.fail_on_incomplete is expected
+
+
+def test_incomplete_coverage_switches_are_mutually_exclusive() -> None:
+    with pytest.raises(SystemExit) as raised:
+        parse_arguments(
+            ["--fail-on-incomplete", "--no-fail-on-incomplete", "script.sh"]
+        )
+
+    assert raised.value.code == 2
+
+
 def test_cli_rejects_nonpositive_timeout() -> None:
     with pytest.raises(SystemExit) as raised:
         parse_arguments(["--timeout", "0", "script.sh"])
