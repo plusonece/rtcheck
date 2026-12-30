@@ -1,0 +1,128 @@
+{
+  "schema_version": 1,
+  "corpus_revision": "c21-v1",
+  "provenance": "Original RTCheck project-owned fixtures; no third-party script text copied.",
+  "license": "CC0-1.0",
+  "license_reference": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "scope": "Small deterministic representatives of supported text pipelines, an intentional assertion defect, and one unreviewed command shape.",
+  "analysis_context": {
+    "tool_version": "0.1.0",
+    "rt_revision": "76d4e58bf7ab1a5cafa1f30be1f41e6f73bad58d",
+    "engine_build_id": "45a70c2594f1b3697f7e82f73fa652478b9c33729bfeed4e4f7bb270dcb52086",
+    "model_profile": "rt-stream-0.1.0-byte-0-255-no-lf-v2"
+  },
+  "cases": [
+    {
+      "id": "assertion-mismatch",
+      "path": "tests/corpus/scripts/assertion-mismatch.sh",
+      "sha256": "e440b25e090c67484570a25e67f676ca15301b52761aaf3d293e3bd61ce8c18b",
+      "ground_truth": "intentional_assertion_defect",
+      "source_revision": "c21-v1",
+      "license": "CC0-1.0",
+      "defect": "The declared output language excludes the literal emitted by the final echo command.",
+      "expected": {
+        "status": "checked",
+        "pipelines_found": 1,
+        "pipelines_checked": 1,
+        "exit_code": 0,
+        "diagnostics": [
+          {"rule_id": "RTC003", "kind": "heuristic_violation", "severity": "warning", "evidence": "heuristic"},
+          {"rule_id": "RTC002", "kind": "assertion_violation", "severity": "warning", "evidence": "contract"}
+        ],
+        "coverage_event_counts": {}
+      }
+    },
+    {
+      "id": "literal-redundant-filter",
+      "path": "tests/corpus/scripts/literal-redundant-filter.sh",
+      "sha256": "bf37ab4e56783d715d2c66e620350691ef7e2c9e02cdc5b2e7e79d9417a0b713",
+      "ground_truth": "correct_supported",
+      "source_revision": "c21-v1",
+      "license": "CC0-1.0",
+      "defect": null,
+      "expected": {
+        "status": "checked",
+        "pipelines_found": 1,
+        "pipelines_checked": 1,
+        "exit_code": 0,
+        "diagnostics": [
+          {"rule_id": "RTC003", "kind": "heuristic_violation", "severity": "warning", "evidence": "heuristic"}
+        ],
+        "coverage_event_counts": {"model_approximation": 1}
+      }
+    },
+    {
+      "id": "no-pipeline",
+      "path": "tests/corpus/scripts/no-pipeline.sh",
+      "sha256": "db2607dde24d0a5f840d4611063b0e75019b4d00022be2dce81727e8df9955fa",
+      "ground_truth": "correct_no_pipeline",
+      "source_revision": "c21-v1",
+      "license": "CC0-1.0",
+      "defect": null,
+      "expected": {
+        "status": "no_pipeline",
+        "pipelines_found": 0,
+        "pipelines_checked": 0,
+        "exit_code": 0,
+        "diagnostics": [],
+        "coverage_event_counts": {}
+      }
+    },
+    {
+      "id": "text-variable-filter",
+      "path": "tests/corpus/scripts/text-variable-filter.sh",
+      "sha256": "848e19edc3200640e6d12a5c224fa09067f0bb30fb3ec398769a9052dfd776be",
+      "ground_truth": "correct_supported",
+      "source_revision": "c21-v1",
+      "license": "CC0-1.0",
+      "defect": null,
+      "expected": {
+        "status": "checked",
+        "pipelines_found": 1,
+        "pipelines_checked": 1,
+        "exit_code": 0,
+        "diagnostics": [],
+        "coverage_event_counts": {"model_approximation": 2}
+      }
+    },
+    {
+      "id": "unreviewed-cat",
+      "path": "tests/corpus/scripts/unreviewed-cat.sh",
+      "sha256": "34a7c1cf88600ea6bccbd4eecd0a87bbefef8a8740568feb727b7fb658239750",
+      "ground_truth": "out_of_support",
+      "source_revision": "c21-v1",
+      "license": "CC0-1.0",
+      "defect": "The bundled cat model has no reviewed invocation shape, so the file must remain partial.",
+      "expected": {
+        "status": "partial",
+        "pipelines_found": 1,
+        "pipelines_checked": 0,
+        "exit_code": 0,
+        "diagnostics": [
+          {"rule_id": "RTC001", "kind": "input_mismatch", "severity": "warning", "evidence": "potential"}
+        ],
+        "coverage_event_counts": {"model_approximation": 1, "unmodeled_command": 1}
+      }
+    }
+  ],
+  "quality_baseline": {
+    "selected_files": 5,
+    "status_counts": {"checked": 3, "partial": 1, "no_pipeline": 1, "failed": 0},
+    "pipeline_bearing_files": 4,
+    "pipelines_found": 4,
+    "pipelines_checked": 3,
+    "correct_supported_pipeline_files": {"passed_without_error": 2, "total": 2, "false_default_blocks": 0},
+    "intentional_assertion_defects": {"diagnosed": 1, "total": 1, "default_error_blocks": 0},
+    "verified_contract_defects": {"diagnosed": 0, "total": 0, "default_error_blocks": 0},
+    "model_coverage": {
+      "records": 8,
+      "models_present": 8,
+      "invocations_supported": 7,
+      "exact": 3,
+      "approximate": 4,
+      "unverified": 1,
+      "generic_fallbacks": 0
+    },
+    "coverage_event_counts": {"model_approximation": 4, "unmodeled_command": 1}
+  }
+}

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
@@ -394,6 +396,128 @@ def test_json_v1_summary_preserves_file_and_pipeline_count_invariants(
     assert 0 <= summary["pipelines_checked"] <= summary["pipelines_found"]
     assert output["files"][3]["failure"]["code"] == "parse_error"
     report_validator().validate(output)
+
+
+def test_c21_quality_corpus_matches_hashes_ground_truth_and_denominators() -> None:
+    repository = Path(__file__).parents[2]
+    manifest_path = repository / "tests" / "corpus" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["schema_version"] == 1
+    assert manifest["corpus_revision"] == "c21-v1"
+    assert manifest["license"] == "CC0-1.0"
+    assert "no third-party" in manifest["provenance"]
+    validator = report_validator()
+
+    status_counts: Counter[str] = Counter()
+    coverage_event_counts: Counter[str] = Counter()
+    model_coverage: Counter[str] = Counter()
+    pipeline_files = 0
+    pipelines_found = 0
+    pipelines_checked = 0
+    correct_supported: list[tuple[dict[str, object], int]] = []
+    intentional_defect_detection = 0
+    intentional_defect_exit_codes: list[int] = []
+    verified_contract_defect_cases = 0
+
+    for case in manifest["cases"]:
+        assert case["license"] == "CC0-1.0"
+        assert case["source_revision"] == manifest["corpus_revision"]
+        script = repository / case["path"]
+        script_bytes = script.read_bytes()
+        assert hashlib.sha256(script_bytes).hexdigest() == case["sha256"]
+        assert b"SPDX-License-Identifier: CC0-1.0" in script_bytes
+
+        completed = run_cli(repository, "--format", "json", case["path"])
+        report = json.loads(completed.stdout)
+        validator.validate(report)
+        expected = case["expected"]
+        file_result = report["files"][0]
+
+        assert report["tool"]["version"] == manifest["analysis_context"][
+            "tool_version"
+        ]
+        for key in ("rt_revision", "engine_build_id", "model_profile"):
+            assert report["tool"][key] == manifest["analysis_context"][key]
+
+        assert completed.returncode == expected["exit_code"]
+        assert file_result["status"] == expected["status"]
+        assert file_result["pipelines_found"] == expected["pipelines_found"]
+        assert file_result["pipelines_checked"] == expected["pipelines_checked"]
+        actual_diagnostics = [
+            {
+                key: diagnostic[key]
+                for key in ("rule_id", "kind", "severity", "evidence")
+            }
+            for diagnostic in file_result["diagnostics"]
+        ]
+        assert actual_diagnostics == expected["diagnostics"]
+        assert report["summary"]["coverage_event_counts"] == expected[
+            "coverage_event_counts"
+        ]
+
+        status_counts[file_result["status"]] += 1
+        coverage_event_counts.update(report["summary"]["coverage_event_counts"])
+        file_summary = report["summary"]
+        model_summary = file_summary["model_coverage"]
+        for key in (
+            "records",
+            "models_present",
+            "invocations_supported",
+            "exact",
+            "approximate",
+            "unverified",
+            "generic_fallbacks",
+        ):
+            model_coverage[key] += model_summary[key]
+        if file_result["pipelines_found"]:
+            pipeline_files += 1
+        pipelines_found += file_summary["pipelines_found"]
+        pipelines_checked += file_summary["pipelines_checked"]
+
+        if case["ground_truth"] == "correct_supported":
+            correct_supported.append((case, completed.returncode))
+        if case["ground_truth"] == "intentional_assertion_defect":
+            intentional_defect_exit_codes.append(completed.returncode)
+            intentional_defect_detection += any(
+                diagnostic["rule_id"] == "RTC002"
+                for diagnostic in file_result["diagnostics"]
+            )
+        if case["ground_truth"] == "verified_contract_defect":
+            verified_contract_defect_cases += 1
+
+    baseline = manifest["quality_baseline"]
+    assert len(manifest["cases"]) == baseline["selected_files"]
+    actual_status_counts = {
+        status: status_counts[status]
+        for status in ("checked", "partial", "no_pipeline", "failed")
+    }
+    assert actual_status_counts == baseline["status_counts"]
+    assert pipeline_files == baseline["pipeline_bearing_files"]
+    assert pipelines_found == baseline["pipelines_found"]
+    assert pipelines_checked == baseline["pipelines_checked"]
+    assert {
+        key: model_coverage[key]
+        for key in baseline["model_coverage"]
+    } == baseline["model_coverage"]
+    assert dict(coverage_event_counts) == baseline["coverage_event_counts"]
+
+    supported = baseline["correct_supported_pipeline_files"]
+    default_error_blocks = sum(exit_code != 0 for _, exit_code in correct_supported)
+    assert len(correct_supported) == supported["total"]
+    assert len(correct_supported) == supported["passed_without_error"]
+    assert default_error_blocks == supported["false_default_blocks"]
+
+    assertion_defects = baseline["intentional_assertion_defects"]
+    assert intentional_defect_detection == assertion_defects["diagnosed"]
+    assert sum(exit_code != 0 for exit_code in intentional_defect_exit_codes) == (
+        assertion_defects["default_error_blocks"]
+    )
+    contract_defects = baseline["verified_contract_defects"]
+    assert verified_contract_defect_cases == baseline["verified_contract_defects"][
+        "total"
+    ]
+    assert contract_defects["diagnosed"] == verified_contract_defect_cases
+    assert contract_defects["default_error_blocks"] == 0
 
 
 def test_manual_concretization_is_bounded_and_workspace_scoped(
