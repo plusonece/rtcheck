@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/plusonece/rtcheck/blob/main/schemas/scan-report-v1.schema.json",
+  "$id": "https://raw.githubusercontent.com/plusonece/rtcheck/main/schemas/scan-report-v1.schema.json",
   "title": "RTCheck Scan Report V1",
   "description": "Stable JSON output for successful, blocking, partial, failed, and interrupted RTCheck scans.",
   "oneOf": [
