@@ -16,12 +16,12 @@ uv run rtcheck --format json ./scripts
 uv run rtcheck --format github ./scripts
 ```
 
-## Planned integrations
+## Integrations
 
-- **Pre-commit** to check staged shell scripts before a Git commit.
-- **GitHub Actions** to run checks on pushes and pull requests.
+- **Pre-commit**: initialize the local hook with `rtcheck init --pre-commit`.
+- **GitHub Actions**: integration is planned after staged-snapshot validation.
 
-Their planned interfaces are:
+The planned Action reference is:
 
 ```sh
 rtcheck init --pre-commit
@@ -33,6 +33,6 @@ rtcheck init --pre-commit
 
 ## Project status
 
-The command-line interface supports text, JSON V1, and GitHub workflow annotation output. Verified contract violations block by default; potential conflicts and heuristic hints are warnings. The Linux x86-64, Python 3.12, Java 17+ offline installation candidate passes a clean-environment install and CLI scan; no archive has been publicly released. Pre-commit and GitHub Actions integrations are still planned. No project license has been published yet.
+The command-line interface supports text, JSON V1, and GitHub workflow annotation output. Verified contract violations block by default; potential conflicts and heuristic hints are warnings. The Linux x86-64, Python 3.12, Java 17+ offline installation candidate passes a clean-environment install and CLI scan; no archive has been publicly released. Pre-commit setup is implemented, with staged-snapshot and batching validation in progress; GitHub Actions remains planned. No project license has been published yet.
 
 The initial [quality corpus and its denominators](tests/corpus/README.md) use original CC0 fixtures and state the limits of the current command-model coverage.

@@ -88,6 +88,22 @@ def test_cli_options_resolve_to_one_effective_request(tmp_path: Path) -> None:
     assert request.config.concretize is True
 
 
+def test_shell_only_is_resolved_for_precommit_file_lists(tmp_path: Path) -> None:
+    arguments = parse_arguments(["--shell-only", "--", "script with spaces.sh"])
+
+    request = create_request(arguments, tmp_path)
+
+    assert request.shell_only is True
+    assert request.paths == ("script with spaces.sh",)
+
+
+def test_init_help_documents_precommit_setup(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["init", "--help"]) == 0
+
+    output = capsys.readouterr().out
+    assert "--pre-commit" in output
+
+
 @pytest.mark.parametrize(
     ("arguments", "expected"),
     [

@@ -34,6 +34,7 @@ from rtcheck.result import RunError, ScanReport
 class CLIRequest:
     paths: tuple[str, ...]
     output_format: str
+    shell_only: bool
     invocation_directory: Path
     workspace: Path
     config_source: Path | None
@@ -45,6 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="rtcheck",
         description="Check data contracts across shell pipelines.",
+        epilog="Install the Git pre-commit hook with: rtcheck init --pre-commit",
     )
     parser.add_argument(
         "--version",
@@ -97,6 +99,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="allow bounded file concretization for a manual scan",
     )
     parser.add_argument(
+        "--shell-only",
+        action="store_true",
+        help="scan only supplied files recognized as shell scripts",
+    )
+    parser.add_argument(
         "paths",
         nargs="*",
         metavar="PATH",
@@ -112,9 +119,13 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the command-line interface and return its process status."""
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments and arguments[0] == "init":
+        return _initialize_command(arguments[1:])
+
     parser = build_parser()
     try:
-        args = parser.parse_args(argv)
+        args = parser.parse_args(arguments)
     except BrokenPipeError:
         return 2
 
@@ -164,6 +175,39 @@ def main(argv: Sequence[str] | None = None) -> int:
     return exit_code
 
 
+def _initialize_command(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="rtcheck init",
+        description="Initialize a repository integration.",
+    )
+    parser.add_argument(
+        "--pre-commit",
+        action="store_true",
+        required=True,
+        help="merge and install the RTCheck pre-commit hook",
+    )
+    try:
+        parser.parse_args(argv)
+    except SystemExit as error:
+        return int(error.code)
+
+    from rtcheck.precommit_setup import (
+        PrecommitSetupError,
+        initialize_precommit,
+    )
+
+    try:
+        result = initialize_precommit(Path.cwd())
+    except PrecommitSetupError as error:
+        print(f"rtcheck: pre_commit_setup_error: {error}", file=sys.stderr)
+        return 2
+    print(
+        "RTCheck pre-commit hook installed at "
+        f"{result.hook_path} (config: {result.config_path})"
+    )
+    return 0
+
+
 def _write_output(contents: str) -> bool:
     try:
         sys.stdout.write(contents)
@@ -205,6 +249,7 @@ def create_request(args: argparse.Namespace, invocation_directory: Path) -> CLIR
     return CLIRequest(
         paths=tuple(args.paths),
         output_format=args.format,
+        shell_only=args.shell_only,
         invocation_directory=invocation,
         workspace=resolved.workspace,
         config_source=resolved.source,
@@ -222,6 +267,7 @@ def execute_request(request: CLIRequest) -> ScanExecution:
         request.paths,
         request.invocation_directory,
         resolved_config,
+        shell_only=request.shell_only,
     )
     return run_scan_plan(
         plan,
