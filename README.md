@@ -33,6 +33,6 @@ rtcheck init --pre-commit
 
 ## Project status
 
-The command-line interface supports text, JSON V1, and GitHub workflow annotation output. Verified contract violations block by default; potential conflicts and heuristic hints are warnings. Linux offline installation is under development. Pre-commit and GitHub Actions integrations are still planned. No public release or project license has been published yet.
+The command-line interface supports text, JSON V1, and GitHub workflow annotation output. Verified contract violations block by default; potential conflicts and heuristic hints are warnings. The Linux x86-64, Python 3.12, Java 17+ offline installation candidate passes a clean-environment install and CLI scan; no archive has been publicly released. Pre-commit and GitHub Actions integrations are still planned. No project license has been published yet.
 
 The initial [quality corpus and its denominators](tests/corpus/README.md) use original CC0 fixtures and state the limits of the current command-model coverage.

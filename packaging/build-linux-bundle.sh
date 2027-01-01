@@ -94,6 +94,7 @@ tar -xzf "$scratch_directory/shasta-source.tar.gz" \
 
 cp "$repository_root/packaging/install-bundle.sh" "$bundle_directory/install.sh"
 cp "$repository_root/packaging/check-runtime.py" "$bundle_directory/check-runtime.py"
+cp "$repository_root/packaging/README.md" "$bundle_directory/README.md"
 cp "$repository_root/packaging/THIRD_PARTY_NOTICES.md" "$bundle_directory/THIRD_PARTY_NOTICES.md"
 cp "$repository_root/src/rtcheck/runtime-manifest.json" "$bundle_directory/runtime-manifest.json"
 cp -R "$repository_root/packaging/licenses" "$bundle_directory/licenses"

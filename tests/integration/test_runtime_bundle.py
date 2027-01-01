@@ -26,6 +26,22 @@ def test_linux_bundle_installs_offline_and_runs_the_pinned_engine(
         archive.extractall(extract_root, filter="data")
     bundle_directory = next(extract_root.iterdir())
 
+    required_bundle_files = (
+        "README.md",
+        "runtime-manifest.json",
+        "runtime-requirements.txt",
+        "wheelhouse-manifest.json",
+        "THIRD_PARTY_NOTICES.md",
+        "SHA256SUMS",
+        "patches/rt-shasta-wheel-dependency.patch",
+    )
+    assert all((bundle_directory / item).is_file() for item in required_bundle_files)
+    assert "Install from the candidate" in (bundle_directory / "README.md").read_text(
+        encoding="utf-8"
+    )
+    assert any((bundle_directory / "licenses").iterdir())
+    assert any((bundle_directory / "wheelhouse").glob("rtcheck-*.whl"))
+
     virtual_environment = tmp_path / "venv"
     subprocess.run(
         [sys.executable, "-m", "venv", str(virtual_environment)],
@@ -50,6 +66,7 @@ def test_linux_bundle_installs_offline_and_runs_the_pinned_engine(
         [str(virtual_environment / "bin" / "rtcheck"), "--version"],
         capture_output=True,
         check=False,
+        cwd=tmp_path,
         text=True,
     )
     assert version.returncode == 0, version.stderr
@@ -63,6 +80,7 @@ def test_linux_bundle_installs_offline_and_runs_the_pinned_engine(
 import hashlib
 import json
 import os
+import subprocess
 import sys
 from importlib import resources
 from pathlib import Path
@@ -95,6 +113,21 @@ assert result.status == FileStatus.CHECKED
 assert result.diagnostics[0].witness == "abc"
 assert jar_sha256 == manifest["resources"]["rt_automaton_jar_sha256"]
 
+cli = Path(sys.executable).with_name("rtcheck")
+cli_scan = subprocess.run(
+    [str(cli), "--format", "json", "--require-checked-pipeline", script.name],
+    cwd=workspace,
+    capture_output=True,
+    check=False,
+    env=engine_environment,
+    text=True,
+)
+assert cli_scan.returncode == 0, cli_scan.stdout + cli_scan.stderr
+cli_report = json.loads(cli_scan.stdout)
+assert cli_report["schema_version"] == 1
+assert cli_report["files"][0]["status"] == "checked"
+assert cli_report["files"][0]["diagnostics"][0]["witness"] == "abc"
+
 marker = workspace / "must-not-be-created"
 non_executed_script = workspace / "static-only.sh"
 non_executed_script.write_text(
@@ -115,6 +148,7 @@ print(json.dumps({"status": result.status.value, "witness": result.diagnostics[0
         capture_output=True,
         check=False,
         env=install_environment,
+        cwd=tmp_path,
         text=True,
     )
     assert analysis.returncode == 0, analysis.stdout + analysis.stderr

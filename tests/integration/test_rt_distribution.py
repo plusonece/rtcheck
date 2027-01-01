@@ -6,6 +6,7 @@ from importlib import metadata, resources
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 from rtcheck.build_info import read_runtime_manifest
 
@@ -19,6 +20,28 @@ def test_installed_rt_matches_the_packaged_identity() -> None:
     assert hashlib.sha256(jar.read_bytes()).hexdigest() == manifest["resources"][
         "rt_automaton_jar_sha256"
     ]
+
+
+def test_bundle_runtime_check_reports_a_missing_java_runtime(tmp_path: Path) -> None:
+    repository = Path(__file__).parents[2]
+    empty_path = tmp_path / "empty-path"
+    empty_path.mkdir()
+    environment = {
+        "PATH": str(empty_path),
+        "PYTHONNOUSERSITE": "1",
+    }
+
+    completed = subprocess.run(
+        [sys.executable, str(repository / "packaging" / "check-runtime.py")],
+        capture_output=True,
+        check=False,
+        cwd=tmp_path,
+        env=environment,
+        text=True,
+    )
+
+    assert completed.returncode == 2
+    assert "Java 17 or newer was not found" in completed.stderr
 
 
 def test_pinned_automaton_supports_a_basic_regular_type_operation() -> None:
