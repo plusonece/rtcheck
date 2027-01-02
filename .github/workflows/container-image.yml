@@ -48,7 +48,7 @@ jobs:
       - name: Build the offline runtime bundle
         run: packaging/build-linux-bundle.sh dist/rtcheck-linux-x86_64-py312.tar.gz
       - name: Verify bundle checksum
-        run: sha256sum -c dist/rtcheck-linux-x86_64-py312.tar.gz.sha256
+        run: (cd dist && sha256sum -c rtcheck-linux-x86_64-py312.tar.gz.sha256)
       - name: Build the container image
         run: >-
           docker build --platform linux/amd64
