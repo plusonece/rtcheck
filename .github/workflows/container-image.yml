@@ -1,0 +1,90 @@
+name: Publish RTCheck container candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: OCI tag for the candidate (a source SHA tag is also pushed)
+        required: true
+        default: c25-candidate
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REGISTRY: ghcr.io
+      IMAGE_NAME: ghcr.io/plusonece/rtcheck
+      IMAGE_TAG: ${{ inputs.image_tag }}
+    steps:
+      - name: Check out the source commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Set up Java 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install pinned uv
+        run: python -m pip install "uv==0.14.0"
+      - name: Install locked build and test dependencies
+        run: uv sync --locked --extra dev --python 3.12
+      - name: Validate image tag
+        shell: bash
+        run: |
+          if [[ ! "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "image_tag must be a valid OCI tag" >&2
+            exit 2
+          fi
+      - name: Build the offline runtime bundle
+        run: packaging/build-linux-bundle.sh dist/rtcheck-linux-x86_64-py312.tar.gz
+      - name: Verify bundle checksum
+        run: sha256sum -c dist/rtcheck-linux-x86_64-py312.tar.gz.sha256
+      - name: Build the container image
+        run: >-
+          docker build --platform linux/amd64
+          --file packaging/Dockerfile
+          --build-arg "RTCHECK_SOURCE_REVISION=$GITHUB_SHA"
+          --tag "$IMAGE_NAME:$IMAGE_TAG"
+          --tag "$IMAGE_NAME:sha-$GITHUB_SHA"
+          .
+      - name: Compare image output with the CLI
+        run: uv run --locked --extra dev --python 3.12 python packaging/verify-container.py "$IMAGE_NAME:$IMAGE_TAG"
+      - name: Log in to GitHub Container Registry
+        shell: bash
+        run: printf '%s' "$GITHUB_TOKEN" | docker login "$REGISTRY" --username "$GITHUB_ACTOR" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push source and candidate tags
+        id: push
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_tag="$IMAGE_NAME:$IMAGE_TAG"
+          sha_tag="$IMAGE_NAME:sha-$GITHUB_SHA"
+          docker push "$source_tag" 2>&1 | tee "$RUNNER_TEMP/container-push.log"
+          docker push "$sha_tag"
+          digest="$(sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' "$RUNNER_TEMP/container-push.log" | tail -n 1)"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Docker push did not report an immutable image digest" >&2
+            exit 1
+          fi
+          image_ref="$IMAGE_NAME@$digest"
+          echo "image-ref=$image_ref" >> "$GITHUB_OUTPUT"
+          {
+            echo "## RTCheck container candidate"
+            echo "- Source commit: `$GITHUB_SHA`"
+            echo "- Tag: `$source_tag`"
+            echo "- SHA tag: `$sha_tag`"
+            echo "- Immutable reference: `$image_ref`"
+            echo "- Runtime bundle SHA-256: `$(cut -d' ' -f1 dist/rtcheck-linux-x86_64-py312.tar.gz.sha256)`"
+          } >> "$GITHUB_STEP_SUMMARY"

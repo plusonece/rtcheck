@@ -14,6 +14,14 @@ The complete CLI candidate targets Linux x86-64, Python 3.12, and Java 17 or new
 
 `tests/integration/test_runtime_bundle.py` extracts the archive and installs it into a new virtual environment with package-index access disabled. It then runs the installed CLI from outside the source checkout, checks a data-contract diagnostic, and verifies the packaged JAR and wheel hashes. `tests/integration/test_rt_distribution.py` checks that a missing Java runtime produces a direct, actionable error. The CI workflow builds this candidate before running the full suite.
 
+## C25 OCI container candidate
+
+`packaging/Dockerfile` starts from the pinned Python 3.12 slim-bookworm image digest and installs the Debian OpenJDK 17 headless runtime. It installs the same offline bundle described above, runs as UID/GID 65532, and exposes `rtcheck` as its entrypoint. The action runtime mounts the source workspace read-only and keeps temporary files on a separate tmpfs.
+
+Run the `Publish RTCheck container candidate` workflow manually to build, compare JSON reports and exit codes against the local CLI, and push a source-tagged candidate to `ghcr.io/plusonece/rtcheck`. The workflow prints the immutable image digest. The Action consumes that digest, not the mutable tag. GitHub Container Registry creates new packages as private; set the linked package to public before relying on anonymous pulls. After changing visibility, verify an unauthenticated pull by digest.
+
+The container installs `openjdk-17-jre-headless` from the Python base's Debian package repositories. Debian package copyright and license texts remain under `/usr/share/doc` in the image; the runtime bundle's Python/RT notices remain under `/usr/share/doc/rtcheck`.
+
 ## Build the Linux candidate
 
 Use Python 3.12, Java 17 or newer, uv 0.14.0, `curl`, `patch`, and `tar` on Linux x86-64.

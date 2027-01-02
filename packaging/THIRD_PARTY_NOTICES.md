@@ -25,4 +25,8 @@ The runtime dependency versions and sources are locked in `uv.lock`.
 
 When a runtime dependency changes, refresh this inventory from the resolved wheel metadata, compare the bundled license text with the upstream source, and run the license check before building a release archive.
 
+## Container-only operating-system runtime
+
+The OCI image adds Debian's `openjdk-17-jre-headless` package. Its Debian copyright and license files remain in `/usr/share/doc` in the image. This package is not added to the offline wheelhouse bundle; the image also includes the wheel and RT notices above.
+
 The Linux bundle applies [`patches/rt-shasta-wheel-dependency.patch`](patches/rt-shasta-wheel-dependency.patch) to RT's packaging metadata. It changes the wheel dependency to the Shasta distribution version included in the bundle. The RT and Shasta source revisions remain recorded in the runtime manifest and wheelhouse manifest.
