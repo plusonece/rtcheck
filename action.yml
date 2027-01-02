@@ -1,0 +1,92 @@
+name: RTCheck
+description: Check data contracts across shell pipelines
+author: plusonece
+
+inputs:
+  paths:
+    description: Newline-separated files or directories relative to the workspace
+    required: false
+    default: .
+  fail-on:
+    description: Diagnostic threshold override (none, error, or warning)
+    required: false
+    default: ""
+  fail-on-incomplete:
+    description: Fail when any pipeline is only partially checked
+    required: false
+    default: ""
+  require-checked-pipeline:
+    description: Fail unless at least one pipeline is fully checked
+    required: false
+    default: "false"
+
+outputs:
+  report-path:
+    description: Absolute path to the complete JSON V1 report in RUNNER_TEMP
+    value: ${{ steps.scan.outputs.report-path }}
+  exit-code:
+    description: RTCheck CLI exit code
+    value: ${{ steps.scan.outputs.exit-code }}
+  selected:
+    description: Number of selected files
+    value: ${{ steps.scan.outputs.selected }}
+  checked:
+    description: Number of files with status checked
+    value: ${{ steps.scan.outputs.checked }}
+  pipelines-checked:
+    description: Number of fully checked pipelines
+    value: ${{ steps.scan.outputs.pipelines-checked }}
+  selected-files:
+    description: JSON array of the selected workspace-relative file paths
+    value: ${{ steps.scan.outputs.selected-files }}
+  config-source:
+    description: Project configuration file or none
+    value: ${{ steps.scan.outputs.config-source }}
+  version:
+    description: RTCheck CLI version
+    value: ${{ steps.scan.outputs.version }}
+  head:
+    description: Git commit checked in the workspace
+    value: ${{ steps.scan.outputs.head }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check workspace state
+      id: workspace
+      shell: bash
+      env:
+        RTCHECK_WORKSPACE: ${{ github.workspace }}
+      run: |
+        set -euo pipefail
+        if [[ ! -d "$RTCHECK_WORKSPACE" ]]; then
+          echo "GITHUB_WORKSPACE is not a directory" >&2
+          exit 2
+        fi
+        if git -C "$RTCHECK_WORKSPACE" rev-parse --show-toplevel >/dev/null 2>&1; then
+          printf 'checkout=false\n' >> "$GITHUB_OUTPUT"
+        elif [[ -z "$(find "$RTCHECK_WORKSPACE" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+          printf 'checkout=true\n' >> "$GITHUB_OUTPUT"
+        else
+          echo "GITHUB_WORKSPACE contains files but is not a Git worktree" >&2
+          exit 2
+        fi
+
+    - name: Check out the event snapshot
+      if: steps.workspace.outputs.checkout == 'true'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: ${{ github.repository }}
+        ref: ${{ github.sha }}
+        persist-credentials: false
+
+    - name: Run pinned RTCheck image
+      id: scan
+      shell: bash
+      env:
+        RTCHECK_ACTION_PATH: ${{ github.action_path }}
+        RTCHECK_PATHS: ${{ inputs.paths }}
+        RTCHECK_FAIL_ON: ${{ inputs.fail-on }}
+        RTCHECK_FAIL_ON_INCOMPLETE: ${{ inputs.fail-on-incomplete }}
+        RTCHECK_REQUIRE_CHECKED_PIPELINE: ${{ inputs.require-checked-pipeline }}
+      run: python3 "$RTCHECK_ACTION_PATH/packaging/action/run.py"

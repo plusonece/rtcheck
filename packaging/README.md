@@ -18,7 +18,25 @@ The complete CLI candidate targets Linux x86-64, Python 3.12, and Java 17 or new
 
 `packaging/Dockerfile` starts from the pinned Python 3.12 slim-bookworm image digest and installs the Debian OpenJDK 17 headless runtime. It installs the same offline bundle described above, runs as UID/GID 65532, and exposes `rtcheck` as its entrypoint. The action runtime mounts the source workspace read-only and keeps temporary files on a separate tmpfs.
 
-Run the `Publish RTCheck container candidate` workflow manually to build, compare JSON reports and exit codes against the local CLI, and push a source-tagged candidate to `ghcr.io/plusonece/rtcheck`. The workflow prints the immutable image digest. The Action consumes that digest, not the mutable tag. GitHub Container Registry creates new packages as private; set the linked package to public before relying on anonymous pulls. After changing visibility, verify an unauthenticated pull by digest.
+Run the `Publish RTCheck container candidate` workflow manually to build, compare JSON reports and exit codes against the local CLI, and push a source-tagged candidate to `ghcr.io/plusonece/rtcheck`. The published C25 image is `ghcr.io/plusonece/rtcheck@sha256:5d0b9a8e0de191b22605a145596dfea7c572df7f78ca6c125bed09369dfaae60`; anonymous pull by digest and both candidate tags were verified. The package is public. To let the workflow publish future image versions, grant the `plusonece/rtcheck` repository write access under the package's **Manage Actions access** setting. The Action consumes an immutable digest, not a mutable tag.
+
+## C26 composite GitHub Action
+
+The root `action.yml` runs the public C25 image by digest on Linux runners. It uses an existing checkout when `GITHUB_WORKSPACE` is already a Git worktree; otherwise it checks out `${{ github.sha }}` with `persist-credentials: false`. Input paths are newline-separated and must resolve inside the workspace. The action mounts that workspace read-only, gives the container an isolated writable `/tmp`, and keeps concretization disabled. Its `report-path` output points to the complete JSON V1 report in `RUNNER_TEMP`; other outputs expose the exit code, counts, config source, version, and checked commit.
+
+```yaml
+steps:
+  - uses: plusonece/rtcheck@<immutable-action-commit>
+    with:
+      paths: |
+        deploy.sh
+        scripts/
+      fail-on: error
+      fail-on-incomplete: true
+      require-checked-pipeline: true
+```
+
+The action requires a Linux GitHub-hosted runner with Docker. Public pulls need no user or registry credential. Outputs include a JSON `selected-files` array and a `report-path` to the full JSON V1 report. A warning-only check can use `fail-on: warning`; omit `fail-on` to honor `rtcheck.toml` or the CLI default.
 
 The container installs `openjdk-17-jre-headless` from the Python base's Debian package repositories. Debian package copyright and license texts remain under `/usr/share/doc` in the image; the runtime bundle's Python/RT notices remain under `/usr/share/doc/rtcheck`.
 

@@ -19,20 +19,25 @@ uv run rtcheck --format github ./scripts
 ## Integrations
 
 - **Pre-commit**: initialize the local hook with `rtcheck init --pre-commit`.
-- **GitHub Actions**: integration is planned after staged-snapshot validation.
+- **GitHub Actions**: run the pinned RTCheck container against the checked-out workspace.
 
-The planned Action reference is:
+The Action is available from this repository. Use a reviewed immutable commit reference:
 
 ```sh
 rtcheck init --pre-commit
 ```
 
 ```yaml
-- uses: plusonece/rtcheck@v1
+- uses: plusonece/rtcheck@<immutable-action-commit>
+  with:
+    paths: |
+      deploy.sh
+      scripts/
+    fail-on: error
 ```
 
 ## Project status
 
-The command-line interface supports text, JSON V1, and GitHub workflow annotation output. Verified contract violations block by default; potential conflicts and heuristic hints are warnings. The Linux x86-64, Python 3.12, Java 17+ offline installation candidate passes a clean-environment install and CLI scan; no archive has been publicly released. Pre-commit initialization, staged-snapshot handling, file selection, and batching have end-to-end validation. GitHub Actions remains planned. No project license has been published yet.
+The command-line interface supports text, JSON V1, and GitHub workflow annotation output. Verified contract violations block by default; potential conflicts and heuristic hints are warnings. The Linux x86-64, Python 3.12, Java 17+ offline installation candidate passes a clean-environment install and CLI scan; no archive has been publicly released. Pre-commit initialization, staged-snapshot handling, file selection, and batching have end-to-end validation. The composite GitHub Action uses a public, digest-pinned container and exposes a machine-readable report path. No project license has been published yet.
 
 The initial [quality corpus and its denominators](tests/corpus/README.md) use original CC0 fixtures and state the limits of the current command-model coverage.
