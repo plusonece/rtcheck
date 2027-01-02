@@ -26,7 +26,7 @@ The root `action.yml` runs the public C25 image by digest on Linux runners. It u
 
 ```yaml
 steps:
-  - uses: plusonece/rtcheck@<immutable-action-commit>
+  - uses: plusonece/rtcheck@4e0d33bd89cd8be1995babba709fa377f7cb4e2e
     with:
       paths: |
         deploy.sh
@@ -37,6 +37,8 @@ steps:
 ```
 
 The action requires a Linux GitHub-hosted runner with Docker. Public pulls need no user or registry credential. Outputs include a JSON `selected-files` array and a `report-path` to the full JSON V1 report. A warning-only check can use `fail-on: warning`; omit `fail-on` to honor `rtcheck.toml` or the CLI default.
+
+The `Validate RTCheck Action` workflow runs for pushes to `main` and pull requests. It verifies an existing checkout and a no-checkout job, including nested checkout of the event SHA with no persisted credentials. Its gate cases check a path containing spaces, path containment, CLI-over-project threshold precedence, incomplete and checked-pipeline requirements, and rejection of a project `concretize` setting. Fork pull requests use the same read-only workflow permissions and do not require secrets.
 
 The container installs `openjdk-17-jre-headless` from the Python base's Debian package repositories. Debian package copyright and license texts remain under `/usr/share/doc` in the image; the runtime bundle's Python/RT notices remain under `/usr/share/doc/rtcheck`.
 

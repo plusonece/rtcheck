@@ -1,0 +1,225 @@
+name: Validate RTCheck Action
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  existing-workspace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Create a shell fixture with spaces in its path
+        shell: bash
+        run: |
+          mkdir -p 'tests/action fixtures'
+          cp tests/corpus/scripts/literal-redundant-filter.sh \
+            'tests/action fixtures/script with spaces.sh'
+      - name: Check an existing checkout
+        id: rtcheck
+        uses: plusonece/rtcheck@4e0d33bd89cd8be1995babba709fa377f7cb4e2e # C26 immutable Action commit
+        with:
+          paths: |
+            tests/corpus/scripts/text-variable-filter.sh
+            tests/action fixtures/script with spaces.sh
+          fail-on: none
+          require-checked-pipeline: true
+      - name: Verify report and outputs
+        env:
+          REPORT_PATH: ${{ steps.rtcheck.outputs.report-path }}
+          SELECTED_FILES: ${{ steps.rtcheck.outputs.selected-files }}
+          ACTION_HEAD: ${{ steps.rtcheck.outputs.head }}
+          ACTION_VERSION: ${{ steps.rtcheck.outputs.version }}
+          ACTION_EXIT_CODE: ${{ steps.rtcheck.outputs.exit-code }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          expected = {
+              "tests/corpus/scripts/text-variable-filter.sh",
+              "tests/action fixtures/script with spaces.sh",
+          }
+          report = json.loads(Path(os.environ["REPORT_PATH"]).read_text())
+          selected = json.loads(os.environ["SELECTED_FILES"])
+          assert set(selected) == expected, selected
+          assert {item["path"] for item in report["files"]} == expected
+          assert report["summary"]["selected"] == 2
+          assert report["summary"]["checked"] == 2
+          assert report["summary"]["pipelines_checked"] == 2
+          assert report["effective_config"]["concretize"] is False
+          assert report["effective_config"]["fail_on"] == "none"
+          assert report["effective_config"]["require_checked_pipeline"] is True
+          assert os.environ["ACTION_EXIT_CODE"] == "0"
+          assert os.environ["ACTION_VERSION"] == report["tool"]["version"]
+          assert os.environ["ACTION_HEAD"] == os.environ["GITHUB_SHA"]
+          print("existing workspace report and outputs passed")
+          PY
+      - name: Remove generated fixture
+        if: always()
+        run: rm -f 'tests/action fixtures/script with spaces.sh'
+
+  empty-workspace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the event snapshot from an empty workspace
+        id: rtcheck
+        uses: plusonece/rtcheck@4e0d33bd89cd8be1995babba709fa377f7cb4e2e # C26 immutable Action commit
+        with:
+          paths: tests/corpus/scripts/text-variable-filter.sh
+          fail-on: none
+          require-checked-pipeline: true
+      - name: Verify the checked snapshot
+        env:
+          REPORT_PATH: ${{ steps.rtcheck.outputs.report-path }}
+          ACTION_HEAD: ${{ steps.rtcheck.outputs.head }}
+          ACTION_EXIT_CODE: ${{ steps.rtcheck.outputs.exit-code }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(Path(os.environ["REPORT_PATH"]).read_text())
+          assert report["summary"]["selected"] == 1
+          assert report["summary"]["pipelines_checked"] == 1
+          assert report["files"][0]["path"] == "tests/corpus/scripts/text-variable-filter.sh"
+          assert os.environ["ACTION_EXIT_CODE"] == "0"
+          assert os.environ["ACTION_HEAD"] == os.environ["GITHUB_SHA"]
+          print("empty workspace checkout and event SHA passed")
+          PY
+
+  gates-and-inputs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set project thresholds for override checks
+        run: |
+          cat > rtcheck.toml <<'EOF'
+          fail_on = "none"
+          fail_on_incomplete = false
+          EOF
+      - name: Explicit warning threshold overrides project config
+        id: warning-gate
+        continue-on-error: true
+        uses: plusonece/rtcheck@4e0d33bd89cd8be1995babba709fa377f7cb4e2e # C26 immutable Action commit
+        with:
+          paths: tests/corpus/scripts/literal-redundant-filter.sh
+          fail-on: warning
+      - name: Verify warning gate and config precedence
+        env:
+          OUTCOME: ${{ steps.warning-gate.outcome }}
+          EXIT_CODE: ${{ steps.warning-gate.outputs.exit-code }}
+          REPORT_PATH: ${{ steps.warning-gate.outputs.report-path }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(Path(os.environ["REPORT_PATH"]).read_text())
+          assert os.environ["OUTCOME"] == "failure"
+          assert os.environ["EXIT_CODE"] == "1"
+          assert report["config_source"] == "rtcheck.toml"
+          assert report["effective_config"]["fail_on"] == "warning"
+          print("warning threshold and CLI-over-project precedence passed")
+          PY
+      - name: Explicit incomplete gate overrides project config
+        id: incomplete-gate
+        continue-on-error: true
+        uses: plusonece/rtcheck@4e0d33bd89cd8be1995babba709fa377f7cb4e2e # C26 immutable Action commit
+        with:
+          paths: tests/corpus/scripts/unreviewed-cat.sh
+          fail-on: none
+          fail-on-incomplete: true
+      - name: Verify incomplete gate
+        env:
+          OUTCOME: ${{ steps.incomplete-gate.outcome }}
+          EXIT_CODE: ${{ steps.incomplete-gate.outputs.exit-code }}
+          REPORT_PATH: ${{ steps.incomplete-gate.outputs.report-path }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(Path(os.environ["REPORT_PATH"]).read_text())
+          assert os.environ["OUTCOME"] == "failure"
+          assert os.environ["EXIT_CODE"] == "2"
+          assert report["files"][0]["status"] == "partial"
+          assert report["effective_config"]["fail_on_incomplete"] is True
+          print("incomplete gate and exit code passed")
+          PY
+      - name: Require a checked pipeline
+        id: checked-gate
+        continue-on-error: true
+        uses: plusonece/rtcheck@4e0d33bd89cd8be1995babba709fa377f7cb4e2e # C26 immutable Action commit
+        with:
+          paths: tests/corpus/scripts/no-pipeline.sh
+          require-checked-pipeline: true
+      - name: Verify checked pipeline gate
+        env:
+          OUTCOME: ${{ steps.checked-gate.outcome }}
+          EXIT_CODE: ${{ steps.checked-gate.outputs.exit-code }}
+          REPORT_PATH: ${{ steps.checked-gate.outputs.report-path }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(Path(os.environ["REPORT_PATH"]).read_text())
+          assert os.environ["OUTCOME"] == "failure"
+          assert os.environ["EXIT_CODE"] == "2"
+          assert report["summary"]["pipelines_checked"] == 0
+          assert report["run_errors"][0]["code"] == "no_checked_pipeline"
+          print("require-checked-pipeline gate passed")
+          PY
+      - name: Reject a target outside the workspace
+        id: outside-path
+        continue-on-error: true
+        uses: plusonece/rtcheck@4e0d33bd89cd8be1995babba709fa377f7cb4e2e # C26 immutable Action commit
+        with:
+          paths: ../outside.sh
+      - name: Verify workspace containment
+        env:
+          OUTCOME: ${{ steps.outside-path.outcome }}
+        run: |
+          test "$OUTCOME" = failure
+      - name: Project configuration cannot enable concretization
+        run: |
+          cat > rtcheck.toml <<'EOF'
+          concretize = true
+          EOF
+      - name: Reject concretization configuration
+        id: concretize-config
+        continue-on-error: true
+        uses: plusonece/rtcheck@4e0d33bd89cd8be1995babba709fa377f7cb4e2e # C26 immutable Action commit
+        with:
+          paths: tests/corpus/scripts/text-variable-filter.sh
+      - name: Verify concretization remains disabled
+        env:
+          OUTCOME: ${{ steps.concretize-config.outcome }}
+          EXIT_CODE: ${{ steps.concretize-config.outputs.exit-code }}
+          REPORT_PATH: ${{ steps.concretize-config.outputs.report-path }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(Path(os.environ["REPORT_PATH"]).read_text())
+          assert os.environ["OUTCOME"] == "failure"
+          assert os.environ["EXIT_CODE"] == "2"
+          assert report["run_errors"][0]["code"] == "config_error"
+          print("project configuration cannot enable concretization")
+          PY

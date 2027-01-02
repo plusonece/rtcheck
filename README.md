@@ -28,7 +28,7 @@ rtcheck init --pre-commit
 ```
 
 ```yaml
-- uses: plusonece/rtcheck@<immutable-action-commit>
+- uses: plusonece/rtcheck@4e0d33bd89cd8be1995babba709fa377f7cb4e2e
   with:
     paths: |
       deploy.sh
