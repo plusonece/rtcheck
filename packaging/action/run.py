@@ -40,7 +40,11 @@ def main() -> int:
     runner_temp = Path(required_env("RUNNER_TEMP"))
     runner_temp.mkdir(parents=True, exist_ok=True)
     report_file = tempfile.NamedTemporaryFile(
-        mode="w+b", prefix="rtcheck-report-", suffix=".json", dir=runner_temp, delete=False
+        mode="w+b",
+        prefix="rtcheck-report-",
+        suffix=".json",
+        dir=runner_temp,
+        delete=False,
     )
     report_path = Path(report_file.name)
     try:
@@ -153,7 +157,10 @@ def validated_paths(workspace: Path, raw_paths: str) -> list[str]:
             continue
         candidate = Path(raw_path)
         if candidate.is_absolute():
-            raise ValueError(f"Action path must be relative to GITHUB_WORKSPACE: {raw_path!r}")
+            raise ValueError(
+                "Action path must be relative to GITHUB_WORKSPACE: "
+                f"{raw_path!r}"
+            )
         try:
             resolved = (workspace / candidate).resolve(strict=False)
             resolved.relative_to(workspace)

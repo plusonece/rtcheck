@@ -1,0 +1,58 @@
+name: Verify RTCheck entry-point parity
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install pinned uv
+        run: python -m pip install "uv==0.14.0"
+      - name: Install locked RTCheck and test dependencies
+        run: uv sync --locked --extra dev --python 3.12
+      - name: Scan the shared corpus through the pinned Action
+        id: action
+        uses: plusonece/rtcheck@4e0d33bd89cd8be1995babba709fa377f7cb4e2e # C26 immutable Action commit
+        with:
+          paths: |
+            tests/corpus/scripts/literal-redundant-filter.sh
+            tests/corpus/scripts/text-variable-filter.sh
+      - name: Verify zero selection through the pinned Action
+        id: empty-action
+        uses: plusonece/rtcheck@4e0d33bd89cd8be1995babba709fa377f7cb4e2e # C26 immutable Action commit
+        with:
+          paths: tests/corpus/README.md
+      - name: Configure one excluded shell fixture
+        run: |
+          cat > rtcheck.toml <<'EOF'
+          exclude = ["tests/corpus/scripts/literal-redundant-filter.sh"]
+          EOF
+      - name: Verify exclusion through the pinned Action
+        id: excluded-action
+        uses: plusonece/rtcheck@4e0d33bd89cd8be1995babba709fa377f7cb4e2e # C26 immutable Action commit
+        with:
+          paths: |
+            tests/corpus/scripts/literal-redundant-filter.sh
+            tests/corpus/scripts/text-variable-filter.sh
+      - name: Compare CLI, real pre-commit hook, and Action reports
+        env:
+          RTCHECK_ACTION_REPORT: ${{ steps.action.outputs.report-path }}
+          RTCHECK_EMPTY_ACTION_REPORT: ${{ steps.empty-action.outputs.report-path }}
+          RTCHECK_EXCLUDED_ACTION_REPORT: ${{ steps.excluded-action.outputs.report-path }}
+        run: uv run --locked --extra dev python -m pytest -q tests/integration/test_action_parity.py

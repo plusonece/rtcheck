@@ -40,6 +40,8 @@ The action requires a Linux GitHub-hosted runner with Docker. Public pulls need 
 
 The `Validate RTCheck Action` workflow runs for pushes to `main` and pull requests. It verifies an existing checkout and a no-checkout job, including nested checkout of the event SHA with no persisted credentials. Its gate cases check a path containing spaces, path containment, CLI-over-project threshold precedence, incomplete and checked-pipeline requirements, and rejection of a project `concretize` setting. Fork pull requests use the same read-only workflow permissions and do not require secrets.
 
+The `Verify RTCheck entry-point parity` workflow scans the same two CC0 corpus files through the digest-pinned Action and the local CLI. Its integration test initializes a temporary Git repository, installs the real pre-commit hook, commits staged shell files through that hook, and compares selected paths, tool and model identity, file states, pipeline counts, coverage, diagnostic evidence and locations, witnesses, effective configuration, and exit codes. It also checks that zero selected shell files remain a clean result and that a project exclusion is applied consistently by all three entry points.
+
 The container installs `openjdk-17-jre-headless` from the Python base's Debian package repositories. Debian package copyright and license texts remain under `/usr/share/doc` in the image; the runtime bundle's Python/RT notices remain under `/usr/share/doc/rtcheck`.
 
 ## Build the Linux candidate
